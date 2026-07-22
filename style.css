@@ -212,6 +212,18 @@ body.editor-page .main {
     position: relative;
 }
 
+.header-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.header-brand-icon {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+}
+
 .logo {
     font-size: 3.5rem;
     font-weight: 700;
@@ -1074,6 +1086,10 @@ body.dark-mode .article-card-delete:hover {
     /* Header */
     .logo {
         font-size: 2.2rem;
+    }
+    .header-brand-icon {
+        width: 28px;
+        height: 28px;
     }
     .header .container {
         padding: 0.5rem 1rem;
