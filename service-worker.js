@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scribouillart-editor-v4';
+const CACHE_NAME = 'scribouillart-editor-v5';
 
 const APP_SHELL = [
   './',
@@ -17,7 +17,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      await cache.addAll(APP_SHELL);
+      await Promise.all(
+        APP_SHELL.map(async (asset) => {
+          try {
+            await cache.add(asset);
+          } catch (err) {
+            // Do not abort installation if a non-critical asset is temporarily missing.
+          }
+        })
+      );
       await self.skipWaiting();
     })()
   );
