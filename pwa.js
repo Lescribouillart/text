@@ -3,12 +3,92 @@
 
   window.addEventListener('load', async () => {
     try {
-      await navigator.serviceWorker.register('./service-worker.js', { scope: './' });
+            const registration = await navigator.serviceWorker.register('./service-worker.js', { scope: './' });
+            setupUpdateButton(registration);
+
+            if (isStandaloneMode()) {
+                registration.update().catch(function() {});
+
+                window.addEventListener('focus', function() {
+                    registration.update().catch(function() {});
+                });
+
+                document.addEventListener('visibilitychange', function() {
+                    if (document.visibilityState === 'visible') {
+                        registration.update().catch(function() {});
+                    }
+                });
+            }
     } catch (err) {
       // Silently ignore to avoid breaking the app
     }
   });
 })();
+
+function isStandaloneMode() {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function setupUpdateButton(registration) {
+    var updateBtn = document.getElementById('updateAppBtn');
+    if (!updateBtn) return;
+
+    var updateReady = false;
+
+    function showUpdateButton() {
+        if (!isStandaloneMode()) return;
+        updateReady = true;
+        updateBtn.hidden = false;
+    }
+
+    function hideUpdateButton() {
+        updateReady = false;
+        updateBtn.hidden = true;
+    }
+
+    function bindInstallingWorker(worker) {
+        if (!worker) return;
+
+        worker.addEventListener('statechange', function() {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+                showUpdateButton();
+            }
+        });
+    }
+
+    if (!isStandaloneMode()) {
+        hideUpdateButton();
+        return;
+    }
+
+    if (registration.waiting) {
+        showUpdateButton();
+    }
+
+    if (registration.installing) {
+        bindInstallingWorker(registration.installing);
+    }
+
+    registration.addEventListener('updatefound', function() {
+        bindInstallingWorker(registration.installing);
+    });
+
+    navigator.serviceWorker.addEventListener('controllerchange', function() {
+        if (!updateReady) return;
+        window.location.reload();
+    });
+
+    updateBtn.addEventListener('click', function() {
+        if (!updateReady) return;
+
+        if (registration.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            return;
+        }
+
+        window.location.reload();
+    });
+}
 
 // ─── Écran d'accueil ───
 (function() {
@@ -24,7 +104,7 @@
     // Bouton retour au menu : toujours actif sauf en mode standalone (app installée)
     var homeBtn = document.getElementById('homeBtn');
     if (homeBtn) {
-        var isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        var isStandalone = isStandaloneMode();
         if (isStandalone) {
             homeBtn.style.display = 'none';
         } else {
@@ -37,7 +117,7 @@
     }
 
     // Masquer immédiatement si l'app est installée en mode standalone
-    var isStandaloneLoad = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    var isStandaloneLoad = isStandaloneMode();
     if (isStandaloneLoad) {
         overlay.style.display = 'none';
     }
