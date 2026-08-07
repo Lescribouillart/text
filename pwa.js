@@ -35,15 +35,26 @@ function setupUpdateButton(registration) {
 
     var updateReady = false;
 
-    function showUpdateButton() {
-        if (!isStandaloneMode()) return;
-        updateReady = true;
+    function renderUpdateButton() {
+        if (!isStandaloneMode()) {
+            updateBtn.hidden = true;
+            updateBtn.classList.remove('has-update');
+            return;
+        }
+
         updateBtn.hidden = false;
+        updateBtn.classList.toggle('has-update', updateReady);
     }
 
-    function hideUpdateButton() {
+    function markUpdateAvailable() {
+        if (!isStandaloneMode()) return;
+        updateReady = true;
+        renderUpdateButton();
+    }
+
+    function clearUpdateAvailable() {
         updateReady = false;
-        updateBtn.hidden = true;
+        renderUpdateButton();
     }
 
     function bindInstallingWorker(worker) {
@@ -51,18 +62,20 @@ function setupUpdateButton(registration) {
 
         worker.addEventListener('statechange', function() {
             if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-                showUpdateButton();
+                markUpdateAvailable();
             }
         });
     }
 
     if (!isStandaloneMode()) {
-        hideUpdateButton();
+        renderUpdateButton();
         return;
     }
 
     if (registration.waiting) {
-        showUpdateButton();
+        markUpdateAvailable();
+    } else {
+        clearUpdateAvailable();
     }
 
     if (registration.installing) {
@@ -75,19 +88,24 @@ function setupUpdateButton(registration) {
 
     navigator.serviceWorker.addEventListener('controllerchange', function() {
         if (!updateReady) return;
+        clearUpdateAvailable();
         window.location.reload();
     });
 
     updateBtn.addEventListener('click', function() {
-        if (!updateReady) return;
+        if (!isStandaloneMode()) return;
 
         if (registration.waiting) {
+            clearUpdateAvailable();
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });
             return;
         }
 
+        clearUpdateAvailable();
         window.location.reload();
     });
+
+    renderUpdateButton();
 }
 
 // ─── Écran d'accueil ───

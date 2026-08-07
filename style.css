@@ -335,7 +335,6 @@ body.dark-mode .article-card-delete:hover {
 .update-app-btn {
     position: relative;
     color: #2f8b8d;
-    animation: updatePulse 1.8s ease-in-out infinite;
 }
 
 .update-app-btn:hover {
@@ -343,6 +342,10 @@ body.dark-mode .article-card-delete:hover {
 }
 
 .update-app-btn::after {
+    content: none;
+}
+
+.update-app-btn.has-update::after {
     content: '';
     position: absolute;
     top: 0.28rem;
@@ -352,17 +355,6 @@ body.dark-mode .article-card-delete:hover {
     border-radius: 999px;
     background: #58d68d;
     box-shadow: 0 0 0 2px var(--editor-bg-primary);
-}
-
-@keyframes updatePulse {
-    0%, 100% {
-        transform: scale(1);
-        box-shadow: 0 0 0 0 rgba(47, 139, 141, 0.2);
-    }
-    50% {
-        transform: scale(1.04);
-        box-shadow: 0 0 0 6px rgba(47, 139, 141, 0);
-    }
 }
 
 /* ========================================
