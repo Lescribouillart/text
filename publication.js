@@ -122,12 +122,15 @@ async function initEditor() {
     const formatSelect = document.getElementById('formatSelect');
     const textColor = document.getElementById('textColor');
     const bgColor = document.getElementById('bgColor');
+        const textColorBtn = document.getElementById('textColorBtn');
+        const bgColorBtn = document.getElementById('bgColorBtn');
     const youtubeToggle = document.getElementById('youtubeToggle');
 
     let currentArticleId = null;
     let isSourceMode = false;
     let hasUnsavedChanges = false;
     let draggedArticleId = null;
+        let savedEditorSelection = null;
 
     // Charger le contenu sauvegardé au démarrage
     loadFromLocalStorage();
@@ -279,12 +282,63 @@ async function initEditor() {
         editor.focus();
     });
 
+    function saveEditorSelection() {
+        const selection = window.getSelection();
+        if (!selection || !selection.rangeCount) return;
+
+        const range = selection.getRangeAt(0);
+        if (!editor.contains(range.commonAncestorContainer)) return;
+
+        savedEditorSelection = range.cloneRange();
+    }
+
+    function restoreEditorSelection() {
+        if (!savedEditorSelection) return false;
+
+        const selection = window.getSelection();
+        if (!selection) return false;
+
+        selection.removeAllRanges();
+        selection.addRange(savedEditorSelection);
+        return true;
+    }
+
+    function openColorPicker(input) {
+        if (!input) return;
+        if (typeof input.showPicker === 'function') {
+            input.showPicker();
+            return;
+        }
+        input.click();
+    }
+
+    function bindColorButton(button, input) {
+        if (!button || !input) return;
+
+        button.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            saveEditorSelection();
+        });
+
+        button.addEventListener('click', (e) => {
+            e.preventDefault();
+            restoreEditorSelection();
+            openColorPicker(input);
+        });
+    }
+
+    bindColorButton(textColorBtn, textColor);
+    bindColorButton(bgColorBtn, bgColor);
+
     // Couleur du texte
     if (textColor) {
         textColor.addEventListener('change', (e) => {
+            restoreEditorSelection();
+            editor.focus();
             document.execCommand('foreColor', false, e.target.value);
             const bar = document.getElementById('textColorBar');
             if (bar) bar.style.background = e.target.value;
+            saveEditorSelection();
             editor.focus();
         });
     }
@@ -292,9 +346,12 @@ async function initEditor() {
     // Couleur de fond
     if (bgColor) {
         bgColor.addEventListener('change', (e) => {
+            restoreEditorSelection();
+            editor.focus();
             document.execCommand('backColor', false, e.target.value);
             const bar = document.getElementById('bgColorBar');
             if (bar) bar.style.background = e.target.value;
+            saveEditorSelection();
             editor.focus();
         });
     }
@@ -412,6 +469,9 @@ async function initEditor() {
     // Mettre à jour l'état de la barre d'outils
     editor.addEventListener('mouseup', updateToolbarState);
     editor.addEventListener('keyup', updateToolbarState);
+    editor.addEventListener('mouseup', saveEditorSelection);
+    editor.addEventListener('keyup', saveEditorSelection);
+    editor.addEventListener('focus', saveEditorSelection);
 
     // Bouton Enregistrer : enregistre dans la colonne "Mes articles" (mise à jour ou création)
     saveBtn.addEventListener('click', async () => {
