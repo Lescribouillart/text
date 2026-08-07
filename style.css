@@ -291,6 +291,7 @@ body.editor-page .main {
 }
 
 .article-card-edit,
+.article-card-drag,
 .article-card-delete {
     background: transparent;
     border: none;
@@ -301,12 +302,14 @@ body.editor-page .main {
 }
 
 .article-card-edit:hover,
+.article-card-drag:hover,
 .article-card-delete:hover {
     background: rgba(0, 0, 0, 0.05);
     color: var(--editor-text-secondary);
 }
 
 body.dark-mode .article-card-edit:hover,
+body.dark-mode .article-card-drag:hover,
 body.dark-mode .article-card-delete:hover {
     background: rgba(255, 255, 255, 0.06);
 }
@@ -574,6 +577,7 @@ body.dark-mode .article-card-delete:hover {
     border: 1px solid var(--editor-border-color);
     border-radius: 2px;
     padding: 0.75rem;
+    padding-right: 4rem;
     cursor: pointer;
     transition: all 0.1s ease;
     position: relative;
@@ -617,30 +621,69 @@ body.dark-mode .article-card-delete:hover {
     margin-top: 0.4rem;
 }
 
-.article-card-delete {
+.article-card-actions {
     position: absolute;
     top: 0.5rem;
     right: 0.5rem;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.article-card-drag,
+.article-card-delete {
     background: transparent;
     color: var(--editor-text-muted);
     border: none;
     padding: 0.25rem;
     border-radius: 4px;
     cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+    transition: color 0.15s ease, background 0.15s ease;
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
-.article-card-item:hover .article-card-delete {
+.article-card-drag {
+    cursor: grab;
+}
+
+.article-card-drag:active {
+    cursor: grabbing;
+}
+
+.article-card-item:hover .article-card-actions,
+.article-card-item.dragging .article-card-actions {
     opacity: 1;
+}
+
+.article-card-drag:hover {
+    color: var(--editor-text-secondary);
+    background: rgba(0, 0, 0, 0.05);
 }
 
 .article-card-delete:hover {
     color: #d63638;
     background: rgba(214, 54, 56, 0.1);
+}
+
+body.dark-mode .article-card-drag:hover {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.article-card-item.dragging {
+    opacity: 0.6;
+    border-style: dashed;
+}
+
+.article-card-item.drop-before {
+    box-shadow: inset 0 3px 0 var(--editor-accent-color);
+}
+
+.article-card-item.drop-after {
+    box-shadow: inset 0 -3px 0 var(--editor-accent-color);
 }
 
 .no-articles {

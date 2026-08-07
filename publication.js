@@ -20,12 +20,56 @@ function _openDB() {
     });
 }
 
-function _dbGetAll() {
-    return _openDB().then(db => new Promise((resolve, reject) => {
-        const req = db.transaction(_DB_STORE, 'readonly').objectStore(_DB_STORE).getAll();
-        req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.id - a.id));
-        req.onerror = () => reject(req.error);
+function _sortArticlesForDisplay(articles) {
+    return [...articles].sort((a, b) => {
+        const leftOrder = Number.isFinite(a.sortOrder) ? a.sortOrder : null;
+        const rightOrder = Number.isFinite(b.sortOrder) ? b.sortOrder : null;
+
+        if (leftOrder === null && rightOrder === null) {
+            return b.id - a.id;
+        }
+        if (leftOrder === null) {
+            return 1;
+        }
+        if (rightOrder === null) {
+            return -1;
+        }
+        if (rightOrder !== leftOrder) {
+            return rightOrder - leftOrder;
+        }
+        return b.id - a.id;
+    });
+}
+
+async function _normalizeArticleOrder(articles) {
+    const sortedArticles = _sortArticlesForDisplay(articles);
+    const normalizedArticles = sortedArticles.map((article, index) => ({
+        ...article,
+        sortOrder: sortedArticles.length - index
     }));
+
+    const needsNormalization = normalizedArticles.some((article, index) => {
+        const original = sortedArticles[index];
+        return original.sortOrder !== article.sortOrder;
+    });
+
+    if (!needsNormalization) {
+        return sortedArticles;
+    }
+
+    await Promise.all(normalizedArticles.map(article => _dbPut(article)));
+    return normalizedArticles;
+}
+
+async function _dbGetAll() {
+    const db = await _openDB();
+    const articles = await new Promise((resolve, reject) => {
+        const req = db.transaction(_DB_STORE, 'readonly').objectStore(_DB_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+    });
+
+    return _normalizeArticleOrder(articles);
 }
 
 function _dbPut(article) {
@@ -83,6 +127,7 @@ async function initEditor() {
     let currentArticleId = null;
     let isSourceMode = false;
     let hasUnsavedChanges = false;
+    let draggedArticleId = null;
 
     // Charger le contenu sauvegardé au démarrage
     loadFromLocalStorage();
@@ -942,16 +987,51 @@ async function initEditor() {
     async function saveArticleToList(subject, content, options = {}) {
         const forceNew = options.forceNew === true;
         const id = (!forceNew && currentArticleId) ? currentArticleId : Date.now();
+        const articles = await _dbGetAll();
+        const existingArticle = articles.find(article => article.id === id);
 
         const article = {
             id: id,
             subject: subject,
             content: content,
             preview: getTextPreview(content),
-            date: new Date().toLocaleString('fr-FR')
+            date: new Date().toLocaleString('fr-FR'),
+            sortOrder: existingArticle?.sortOrder ?? ((articles[0]?.sortOrder ?? 0) + 1)
         };
         await _dbPut(article);
         currentArticleId = article.id;
+        await refreshArticlesList();
+    }
+
+    function clearArticleDropIndicators() {
+        articlesList.querySelectorAll('.article-card-item').forEach(card => {
+            card.classList.remove('dragging', 'drop-before', 'drop-after');
+        });
+    }
+
+    async function moveArticleToIndex(articleId, targetIndex) {
+        const articles = await _dbGetAll();
+        const currentIndex = articles.findIndex(article => article.id === articleId);
+
+        if (currentIndex === -1) {
+            return;
+        }
+
+        const boundedIndex = Math.max(0, Math.min(targetIndex, articles.length - 1));
+        if (currentIndex === boundedIndex) {
+            return;
+        }
+
+        const reorderedArticles = [...articles];
+        const [movedArticle] = reorderedArticles.splice(currentIndex, 1);
+        reorderedArticles.splice(boundedIndex, 0, movedArticle);
+
+        const persistedArticles = reorderedArticles.map((article, index) => ({
+            ...article,
+            sortOrder: reorderedArticles.length - index
+        }));
+
+        await Promise.all(persistedArticles.map(article => _dbPut(article)));
         await refreshArticlesList();
     }
 
@@ -983,6 +1063,9 @@ async function initEditor() {
                 <div class="article-card-footer">
                     <span class="article-card-date">${article.date}</span>
                     <div class="article-card-actions">
+                        <button class="article-card-drag" data-id="${article.id}" onclick="event.stopPropagation()" title="Déplacer l'article" aria-label="Déplacer l'article" draggable="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5h.01"/><path d="M10 12h.01"/><path d="M10 19h.01"/><path d="M14 5h.01"/><path d="M14 12h.01"/><path d="M14 19h.01"/></svg>
+                        </button>
                         <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="Supprimer l'article" aria-label="Supprimer l'article">
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                         </button>
@@ -1002,6 +1085,81 @@ async function initEditor() {
             btn.addEventListener('click', async () => {
                 const id = parseInt(btn.dataset.id);
                 await deleteArticleFromList(id);
+            });
+        });
+
+        articlesList.querySelectorAll('.article-card-drag').forEach(btn => {
+            btn.addEventListener('dragstart', event => {
+                draggedArticleId = parseInt(btn.dataset.id, 10);
+                const card = btn.closest('.article-card-item');
+
+                if (!card || !event.dataTransfer) {
+                    return;
+                }
+
+                clearArticleDropIndicators();
+                card.classList.add('dragging');
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', String(draggedArticleId));
+            });
+
+            btn.addEventListener('dragend', () => {
+                draggedArticleId = null;
+                clearArticleDropIndicators();
+            });
+        });
+
+        articlesList.querySelectorAll('.article-card-item').forEach(card => {
+            card.addEventListener('dragover', event => {
+                if (draggedArticleId === null || parseInt(card.dataset.id, 10) === draggedArticleId) {
+                    return;
+                }
+
+                event.preventDefault();
+                const rect = card.getBoundingClientRect();
+                const placeAfter = event.clientY > rect.top + (rect.height / 2);
+
+                card.classList.toggle('drop-before', !placeAfter);
+                card.classList.toggle('drop-after', placeAfter);
+            });
+
+            card.addEventListener('dragleave', event => {
+                if (!card.contains(event.relatedTarget)) {
+                    card.classList.remove('drop-before', 'drop-after');
+                }
+            });
+
+            card.addEventListener('drop', async event => {
+                if (draggedArticleId === null) {
+                    return;
+                }
+
+                event.preventDefault();
+                const targetId = parseInt(card.dataset.id, 10);
+                if (targetId === draggedArticleId) {
+                    clearArticleDropIndicators();
+                    return;
+                }
+
+                const rect = card.getBoundingClientRect();
+                const placeAfter = event.clientY > rect.top + (rect.height / 2);
+                const articlesSnapshot = await _dbGetAll();
+                const sourceIndex = articlesSnapshot.findIndex(article => article.id === draggedArticleId);
+                const targetIndex = articlesSnapshot.findIndex(article => article.id === targetId);
+
+                if (sourceIndex === -1 || targetIndex === -1) {
+                    clearArticleDropIndicators();
+                    return;
+                }
+
+                let nextIndex = placeAfter ? targetIndex + 1 : targetIndex;
+                if (sourceIndex < nextIndex) {
+                    nextIndex -= 1;
+                }
+
+                clearArticleDropIndicators();
+                await moveArticleToIndex(draggedArticleId, nextIndex);
+                draggedArticleId = null;
             });
         });
     }
