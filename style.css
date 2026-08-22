@@ -428,6 +428,7 @@ body.dark-mode .article-card-delete:hover {
     position: sticky;
     top: 0;
     z-index: 10;
+    justify-content: center;
 }
 
 .toolbar-btn {
