@@ -456,6 +456,7 @@ body.dark-mode .article-card-delete:hover {
     background: rgba(47, 139, 141, 0.12);
     border-color: rgba(47, 139, 141, 0.35);
     color: var(--editor-accent-color);
+    margin-left: 0;
 }
 
 .organize-toolbar-btn:hover,
@@ -463,6 +464,10 @@ body.dark-mode .article-card-delete:hover {
     background: var(--editor-accent-color);
     border-color: var(--editor-accent-color);
     color: #ffffff;
+}
+
+.toolbar-end-separator {
+    margin-left: auto;
 }
 
 .toolbar-btn.toolbar-reorderable {
