@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scribouillart-editor-v7';
+const CACHE_NAME = 'scribouillart-editor-v8';
 
 const APP_SHELL = [
   './',
@@ -9,8 +9,7 @@ const APP_SHELL = [
   './pwa.js',
   './service-worker.js',
   './manifest.webmanifest',
-  './assets/icons/favicon.svg',
-  './assets/icons/logo.png',
+  './assets/icons/text.png',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png'
 ];
