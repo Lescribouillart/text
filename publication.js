@@ -376,13 +376,55 @@ async function initEditor() {
         });
     }
 
+    function clearInlineFormattingFromSelection() {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0) return;
+
+        const range = selection.getRangeAt(0);
+        const commonAncestor = range.commonAncestorContainer;
+        const rootNode = commonAncestor.nodeType === Node.ELEMENT_NODE
+            ? commonAncestor
+            : commonAncestor.parentElement;
+
+        if (!rootNode) return;
+
+        const nodesToProcess = [rootNode, ...rootNode.querySelectorAll('*')];
+        nodesToProcess.forEach(node => {
+            if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
+
+            const tagName = node.tagName?.toLowerCase();
+            if (tagName && ['b','strong','i','em','u','s','strike','font','span','a','sub','sup'].includes(tagName)) {
+                const parent = node.parentNode;
+                if (parent) {
+                    while (node.firstChild) {
+                        parent.insertBefore(node.firstChild, node);
+                    }
+                    parent.removeChild(node);
+                }
+            }
+
+            ['style', 'class', 'face', 'size', 'color', 'bgcolor'].forEach(attr => {
+                node.removeAttribute(attr);
+            });
+        });
+    }
+
     // Gestion des boutons de la barre d'outils
     document.querySelectorAll('.toolbar-btn[data-command]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             const command = btn.dataset.command;
             const value = btn.dataset.value || null;
-            
+
+            if (command === 'removeFormat') {
+                clearInlineFormattingFromSelection();
+                document.execCommand('removeFormat', false, null);
+                document.execCommand('unlink', false, null);
+                editor.focus();
+                updateToolbarState();
+                return;
+            }
+
             document.execCommand(command, false, value);
             updateToolbarState();
             editor.focus();
