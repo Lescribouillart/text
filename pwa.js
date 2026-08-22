@@ -36,19 +36,12 @@ function setupUpdateButton(registration) {
     var updateReady = false;
 
     function renderUpdateButton() {
-        if (!isStandaloneMode()) {
-            updateBtn.hidden = true;
-            updateBtn.classList.remove('has-update');
-            return;
-        }
-
-        updateBtn.hidden = false;
+        updateBtn.hidden = !updateReady;
         updateBtn.classList.toggle('has-update', updateReady);
         updateBtn.setAttribute('aria-label', updateReady ? 'Mise à jour disponible' : 'Mettre l\'application à jour');
     }
 
     function markUpdateAvailable() {
-        if (!isStandaloneMode()) return;
         updateReady = true;
         renderUpdateButton();
     }
@@ -66,11 +59,6 @@ function setupUpdateButton(registration) {
                 markUpdateAvailable();
             }
         });
-    }
-
-    if (!isStandaloneMode()) {
-        renderUpdateButton();
-        return;
     }
 
     if (registration.waiting) {

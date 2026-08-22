@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scribouillart-editor-v5';
+const CACHE_NAME = 'scribouillart-editor-v6';
 
 const APP_SHELL = [
   './',
