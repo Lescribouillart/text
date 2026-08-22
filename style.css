@@ -58,19 +58,53 @@ html, body {
     transform: translateY(-100px);
 }
 
+.welcome-brand {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 0.2rem 0.3rem 0.4rem;
+    margin-bottom: 1.1rem;
+}
+
+.welcome-brand::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 140px;
+    height: 140px;
+    transform: translate(-50%, -50%);
+    background: url('assets/icons/text.png') center center / contain no-repeat;
+    opacity: 0.16;
+    filter: brightness(1.15);
+    pointer-events: none;
+    z-index: 0;
+}
+
 .welcome-title {
-    font-size: 3.5rem;
+    position: relative;
+    z-index: 1;
+    font-size: 3.2rem;
+    line-height: 0.95;
     font-weight: 700;
     color: #e8e3d5;
-    margin: 0 0 0.2rem;
+    margin: 0.2rem 0 0.15rem;
+    letter-spacing: -0.04em;
+    transform: translateY(2px);
 }
 
 .welcome-sub {
-    font-size: 0.8rem;
+    position: relative;
+    z-index: 1;
+    font-size: 0.78rem;
     color: #a8a8a8;
     text-transform: uppercase;
-    letter-spacing: 1.5px;
-    margin: 0 0 2rem;
+    letter-spacing: 0.14rem;
+    margin: 0;
+    opacity: 0.95;
 }
 
 .welcome-desc {
