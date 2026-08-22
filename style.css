@@ -164,9 +164,20 @@ html, body {
 .welcome-note {
     margin: 1rem 0 0;
     font-size: 0.78rem;
-    color: #888;
+    color: #b6c2d3;
     line-height: 1.5;
     min-height: 1rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    text-align: center;
+}
+
+.welcome-note.is-install-info {
+    background: rgba(77, 145, 204, 0.08);
+    border-color: rgba(77, 145, 204, 0.32);
+    color: #dfeaf6;
 }
 
 /* ========================================

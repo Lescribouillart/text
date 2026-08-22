@@ -29,6 +29,41 @@ function isStandaloneMode() {
     return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 }
 
+function getInstallInstructions() {
+    var ua = navigator.userAgent || '';
+    var userAgent = ua.toLowerCase();
+
+    if (userAgent.includes('edg')) {
+        return 'Sur Edge : menu ⋮ → « Installer l\'application ». Le bouton va aussi proposer l\'installation si le navigateur le permet.';
+    }
+
+    if (userAgent.includes('brave')) {
+        return 'Sur Brave : menu ⋮ → « Installer l\'application » ou « Applications ». Si tu ne vois pas l\'option, vérifie que le site est bien ouvert en HTTPS.';
+    }
+
+    if (userAgent.includes('chrome') || userAgent.includes('crios')) {
+        return 'Sur Chrome : menu ⋮ → « Installer l\'application ». Si l\'option n\'apparaît pas, ouvre le site en https et réessaie dans quelques secondes.';
+    }
+
+    if (/iphone|ipad|ipod/.test(userAgent)) {
+        return 'Sur iPhone/iPad : touche Partager → « Ajouter à l\'écran d\'accueil ». Cela fonctionne uniquement dans Safari.';
+    }
+
+    if (userAgent.includes('safari') && !userAgent.includes('chrome') && !userAgent.includes('android')) {
+        return 'Sur Safari : touche Partager → « Ajouter à l\'écran d\'accueil ». Ce navigateur n\'active pas le prompt PWA automatique.';
+    }
+
+    if (userAgent.includes('firefox')) {
+        return 'Firefox ne supporte pas bien l\'installation PWA automatique. Ouvre le site dans Chrome, Edge ou Brave pour installer l\'application.';
+    }
+
+    return 'Ce navigateur ne prend pas en charge l\'installation automatique de l\'application. Ouvre le site dans Chrome, Edge ou Brave et utilise le menu du navigateur.';
+}
+
+function canUseNativeInstallPrompt() {
+    return 'BeforeInstallPromptEvent' in window || 'beforeinstallprompt' in window;
+}
+
 function setupUpdateButton(registration) {
     var updateBtn = document.getElementById('updateAppBtn');
     if (!updateBtn) return;
@@ -105,17 +140,31 @@ function setupUpdateButton(registration) {
     if (!overlay) return;
 
     var deferredPrompt = null;
-    var installNote = 'L\'installation n\'est pas disponible dans ce navigateur. Ouvre le menu du navigateur et choisit « Installer l\'application ».';
+    var installNote = getInstallInstructions();
 
     window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
         deferredPrompt = e;
+        var note = document.getElementById('welcomeNote');
+        if (note) {
+            note.textContent = 'Le navigateur a détecté l\'installation. Clique pour lancer le téléchargement de l\'application.';
+            note.classList.remove('is-install-info');
+        }
     });
+
+    if (!canUseNativeInstallPrompt()) {
+        var note = document.getElementById('welcomeNote');
+        if (note) {
+            note.textContent = installNote;
+            note.classList.add('is-install-info');
+        }
+    }
 
     window.addEventListener('appinstalled', function() {
         var note = document.getElementById('welcomeNote');
         if (note) {
             note.textContent = 'Application installée avec succès.';
+            note.classList.remove('is-install-info');
         }
         closeOverlay();
     });
@@ -162,6 +211,7 @@ function setupUpdateButton(registration) {
             });
         } else {
             note.textContent = installNote;
+            note.classList.add('is-install-info');
         }
     });
 })();
