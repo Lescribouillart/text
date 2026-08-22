@@ -75,12 +75,6 @@ function setupUpdateButton(registration) {
         bindInstallingWorker(registration.installing);
     });
 
-    navigator.serviceWorker.addEventListener('controllerchange', function() {
-        if (!updateReady) return;
-        clearUpdateAvailable();
-        window.location.reload();
-    });
-
     updateBtn.addEventListener('click', function() {
         if (!isStandaloneMode()) return;
 
