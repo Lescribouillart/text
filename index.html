@@ -32,17 +32,20 @@
     </div>
     <a href="#main-content" class="skip-link">Aller au contenu principal</a>
     <header class="header">
-        <div class="container">
-            <a href="./" class="header-brand" style="text-decoration: none; color: inherit;">
-                <svg class="header-brand-icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-                    <path d="M17 18h30c4.42 0 8 3.58 8 8v14c0 4.42-3.58 8-8 8H33l-9 7v-7h-7c-4.42 0-8-3.58-8-8V26c0-4.42 3.58-8 8-8z" fill="#2f8b8d" stroke="#1f1f24" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"></path>
-                    <path d="M21 27h22M21 34h22M21 41h14" fill="none" stroke="#1f1f24" stroke-width="4" stroke-linecap="round"></path>
-                </svg>
-                <h1 class="logo">Text</h1>
-            </a>
-            <div style="display: flex; align-items: center; gap: 1rem;">
-                <p class="tagline" style="margin-bottom: 0;">L'éditeur</p>
-                <button class="dark-mode-toggle" id="darkModeToggle" title="Basculer en mode nuit">
+        <div class="container header-inner">
+            <div class="header-brand-block" aria-label="Nom de l'application">
+                <a href="./" class="header-brand" aria-label="Accueil Text">
+                    <svg class="header-brand-icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+                        <path d="M17 18h30c4.42 0 8 3.58 8 8v14c0 4.42-3.58 8-8 8H33l-9 7v-7h-7c-4.42 0-8-3.58-8-8V26c0-4.42 3.58-8 8-8z" fill="#2f8b8d" stroke="#1f1f24" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"></path>
+                        <path d="M21 27h22M21 34h22M21 41h14" fill="none" stroke="#1f1f24" stroke-width="4" stroke-linecap="round"></path>
+                    </svg>
+                    <h1 class="logo">Text</h1>
+                </a>
+                <p class="tagline">L'éditeur</p>
+            </div>
+
+            <div class="header-actions" aria-label="Actions du header">
+                <button class="dark-mode-toggle" id="darkModeToggle" title="Basculer en mode nuit" aria-label="Basculer en mode nuit">
                     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="moon-icon">
                         <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
                     </svg>
@@ -65,7 +68,7 @@
                         <path d="M21 9 17.5 5.5"/>
                     </svg>
                 </button>
-                <button class="dark-mode-toggle" id="homeBtn" title="Télécharger l'application">
+                <button class="dark-mode-toggle" id="homeBtn" title="Télécharger l'application" aria-label="Télécharger l'application">
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 2v13m0 0-4-4m4 4 4-4"/>
                         <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
