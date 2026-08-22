@@ -649,20 +649,35 @@ body.dark-mode .article-card-delete:hover {
 }
 
 .article-card-item {
+    --card-color: transparent;
     background: var(--editor-bg-tertiary);
     border: 1px solid var(--editor-border-color);
+    border-left: 4px solid var(--card-color);
     border-radius: 2px;
     padding: 0.75rem;
     padding-right: 4rem;
+    padding-left: 0.7rem;
     cursor: pointer;
     transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
     position: relative;
     will-change: transform;
 }
 
+.article-card-item:not(.has-color) {
+    --card-color: transparent;
+}
+
 .article-card-item:hover {
     background: var(--editor-bg-secondary);
     border-color: var(--editor-accent-color);
+}
+
+.article-card-item.has-color {
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.02);
+}
+
+.article-card-item.has-color .article-card-color-dot {
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.75), 0 0 0 2px rgba(0,0,0,0.14);
 }
 
 .article-card-item.active {
@@ -719,6 +734,7 @@ body.dark-mode .article-card-delete:hover {
     gap: 0.25rem;
 }
 
+.article-card-color,
 .article-card-move-up,
 .article-card-move-down,
 .article-card-delete {
@@ -732,6 +748,15 @@ body.dark-mode .article-card-delete:hover {
     display: flex;
     align-items: center;
     justify-content: center;
+}
+
+.article-card-color-dot {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.8);
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.15);
+    display: inline-block;
 }
 
 .article-card-item:hover .article-card-actions {

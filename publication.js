@@ -1231,11 +1231,30 @@ async function initEditor() {
             content: content,
             preview: getTextPreview(content),
             date: new Date().toLocaleString('fr-FR'),
+            color: existingArticle?.color ?? '',
             sortOrder: existingArticle?.sortOrder ?? ((articles[0]?.sortOrder ?? 0) + 1)
         };
         await _dbPut(article);
         currentArticleId = article.id;
         await refreshArticlesList();
+    }
+
+    function hexToRgba(hex, alpha = 1) {
+        const sanitized = (hex || '#2f8b8d').replace('#', '').trim();
+        if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(sanitized)) {
+            return `rgba(47, 139, 141, ${alpha})`;
+        }
+
+        const fullHex = sanitized.length === 3
+            ? sanitized.split('').map(char => char + char).join('')
+            : sanitized;
+
+        const num = parseInt(fullHex, 16);
+        const red = (num >> 16) & 255;
+        const green = (num >> 8) & 255;
+        const blue = num & 255;
+
+        return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
     }
 
     async function moveArticleToIndex(articleId, targetIndex) {
@@ -1298,27 +1317,37 @@ async function initEditor() {
             articlesList.innerHTML = '<div class="no-articles">Aucun article sauvegardé</div>';
             return;
         }
-        
-        articlesList.innerHTML = articles.map((article, index) => `
-            <div class="article-card-item ${article.id === currentArticleId ? 'active' : ''}" data-id="${article.id}">
-                <div class="article-card-subject">${escapeHtml(article.subject)}</div>
-                <div class="article-card-preview">${escapeHtml(article.preview)}</div>
-                <div class="article-card-footer">
-                    <span class="article-card-date">${article.date}</span>
-                    <div class="article-card-actions">
-                        <button class="article-card-move-up" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Monter l'article" aria-label="Monter l'article" ${index === 0 ? 'disabled' : ''}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-                        </button>
-                        <button class="article-card-move-down" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Descendre l'article" aria-label="Descendre l'article" ${index === articles.length - 1 ? 'disabled' : ''}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
-                        </button>
-                        <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="Supprimer l'article" aria-label="Supprimer l'article">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-                        </button>
+
+        articlesList.innerHTML = articles.map((article, index) => {
+            const cardColor = article.color || '#2f8b8d';
+            const cardStyle = article.color
+                ? `--card-color: ${cardColor}; background: linear-gradient(90deg, ${hexToRgba(cardColor, 0.22)} 0%, var(--editor-bg-tertiary) 38%);`
+                : `--card-color: transparent; background: var(--editor-bg-tertiary);`;
+
+            return `
+                <div class="article-card-item ${article.id === currentArticleId ? 'active' : ''} ${article.color ? 'has-color' : ''}" data-id="${article.id}" style="${cardStyle}">
+                    <div class="article-card-subject">${escapeHtml(article.subject)}</div>
+                    <div class="article-card-preview">${escapeHtml(article.preview)}</div>
+                    <div class="article-card-footer">
+                        <span class="article-card-date">${article.date}</span>
+                        <div class="article-card-actions">
+                            <button class="article-card-color" data-id="${article.id}" onclick="event.stopPropagation()" title="Changer la couleur de la carte" aria-label="Changer la couleur de la carte">
+                                <span class="article-card-color-dot" style="background:${cardColor};"></span>
+                            </button>
+                            <button class="article-card-move-up" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Monter l'article" aria-label="Monter l'article" ${index === 0 ? 'disabled' : ''}>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                            </button>
+                            <button class="article-card-move-down" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Descendre l'article" aria-label="Descendre l'article" ${index === articles.length - 1 ? 'disabled' : ''}>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+                            </button>
+                            <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="Supprimer l'article" aria-label="Supprimer l'article">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                            </button>
+                        </div>
                     </div>
                 </div>
-            </div>
-        `).join('');
+            `;
+        }).join('');
         
         articlesList.querySelectorAll('.article-card-item').forEach(card => {
             card.addEventListener('click', async () => {
@@ -1331,6 +1360,37 @@ async function initEditor() {
             btn.addEventListener('click', async () => {
                 const id = parseInt(btn.dataset.id);
                 await deleteArticleFromList(id);
+            });
+        });
+
+        articlesList.querySelectorAll('.article-card-color').forEach(btn => {
+            btn.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                const articleId = parseInt(btn.dataset.id, 10);
+                const articles = await _dbGetAll();
+                const article = articles.find(item => item.id === articleId);
+                if (!article) return;
+
+                const picker = document.createElement('input');
+                picker.type = 'color';
+                picker.value = article.color || '#2f8b8d';
+                picker.style.position = 'fixed';
+                picker.style.opacity = '0';
+                picker.style.pointerEvents = 'none';
+                document.body.appendChild(picker);
+                picker.click();
+
+                picker.onchange = async () => {
+                    const updatedArticles = await _dbGetAll();
+                    const currentArticle = updatedArticles.find(item => item.id === articleId);
+                    if (!currentArticle) return;
+
+                    currentArticle.color = picker.value;
+                    await _dbPut(currentArticle);
+                    await refreshArticlesList();
+                };
+
+                picker.onblur = () => picker.remove();
             });
         });
 
