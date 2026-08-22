@@ -44,6 +44,7 @@ function setupUpdateButton(registration) {
 
         updateBtn.hidden = false;
         updateBtn.classList.toggle('has-update', updateReady);
+        updateBtn.setAttribute('aria-label', updateReady ? 'Mise à jour disponible' : 'Mettre l\'application à jour');
     }
 
     function markUpdateAvailable() {
