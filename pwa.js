@@ -142,47 +142,36 @@ function setupUpdateButton(registration) {
     var deferredPrompt = null;
     var installNote = getInstallInstructions();
 
+    function setWelcomeNote(message, isInfo) {
+        var note = document.getElementById('welcomeNote');
+        if (!note) return;
+
+        if (!message) {
+            note.textContent = '';
+            note.classList.remove('is-install-info');
+            note.style.display = 'none';
+            return;
+        }
+
+        note.textContent = message;
+        note.style.display = 'block';
+        note.classList.toggle('is-install-info', !!isInfo);
+    }
+
     window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
         deferredPrompt = e;
-        var note = document.getElementById('welcomeNote');
-        if (note) {
-            note.textContent = 'Le navigateur a détecté l\'installation. Clique pour lancer le téléchargement de l\'application.';
-            note.classList.remove('is-install-info');
-        }
+        setWelcomeNote('Le navigateur a détecté l\'installation. Clique pour lancer le téléchargement de l\'application.', false);
     });
 
     if (!canUseNativeInstallPrompt()) {
-        var note = document.getElementById('welcomeNote');
-        if (note) {
-            note.textContent = installNote;
-            note.classList.add('is-install-info');
-        }
+        setWelcomeNote(installNote, true);
     }
 
     window.addEventListener('appinstalled', function() {
-        var note = document.getElementById('welcomeNote');
-        if (note) {
-            note.textContent = 'Application installée avec succès.';
-            note.classList.remove('is-install-info');
-        }
+        setWelcomeNote('Application installée avec succès.', false);
         closeOverlay();
     });
-
-    // Bouton retour au menu : toujours actif sauf en mode standalone (app installée)
-    var homeBtn = document.getElementById('homeBtn');
-    if (homeBtn) {
-        var isStandalone = isStandaloneMode();
-        if (isStandalone) {
-            homeBtn.style.display = 'none';
-        } else {
-            homeBtn.addEventListener('click', function() {
-                overlay.classList.remove('welcome-out');
-                overlay.classList.add('welcome-in');
-                overlay.style.display = 'flex';
-            });
-        }
-    }
 
     // Masquer immédiatement si l'app est installée en mode standalone
     var isStandaloneLoad = isStandaloneMode();
@@ -205,13 +194,12 @@ function setupUpdateButton(registration) {
                 if (result.outcome === 'accepted') {
                     closeOverlay();
                 } else {
-                    note.textContent = 'L\'installation a été refusée. Tu peux la relancer depuis le menu du navigateur.';
+                    setWelcomeNote('L\'installation a été refusée. Tu peux la relancer depuis le menu du navigateur.', true);
                 }
                 deferredPrompt = null;
             });
         } else {
-            note.textContent = installNote;
-            note.classList.add('is-install-info');
+            setWelcomeNote(installNote, true);
         }
     });
 })();
