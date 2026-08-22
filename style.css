@@ -236,8 +236,9 @@ body.editor-page .main {
 }
 
 .header-brand-icon {
-    width: 32px;
-    height: 32px;
+    width: 41px;
+    height: 41px;
+    object-fit: contain;
     flex-shrink: 0;
     filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.2));
 }
@@ -1275,8 +1276,8 @@ body.dark-mode .article-card-move-down:hover {
         font-size: 2.2rem;
     }
     .header-brand-icon {
-        width: 28px;
-        height: 28px;
+        width: 37px;
+        height: 37px;
     }
     .header .container {
         padding: 0.5rem 1rem;
