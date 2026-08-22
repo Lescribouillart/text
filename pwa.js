@@ -95,6 +95,9 @@ function setupUpdateButton(registration) {
     updateBtn.addEventListener('click', function() {
         if (!isStandaloneMode()) return;
 
+        const shouldApplyUpdate = window.confirm('Une mise à jour est disponible. Voulez-vous l’appliquer maintenant ?');
+        if (!shouldApplyUpdate) return;
+
         if (registration.waiting) {
             clearUpdateAvailable();
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });

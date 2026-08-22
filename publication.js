@@ -1105,12 +1105,6 @@ async function initEditor() {
         await refreshArticlesList();
     }
 
-    function clearArticleDropIndicators() {
-        articlesList.querySelectorAll('.article-card-item').forEach(card => {
-            card.classList.remove('dragging', 'drop-before', 'drop-after');
-        });
-    }
-
     async function moveArticleToIndex(articleId, targetIndex) {
         const articles = await _dbGetAll();
         const currentIndex = articles.findIndex(article => article.id === articleId);
@@ -1119,13 +1113,9 @@ async function initEditor() {
             return;
         }
 
-        const boundedIndex = Math.max(0, Math.min(targetIndex, articles.length - 1));
-        if (currentIndex === boundedIndex) {
-            return;
-        }
-
         const reorderedArticles = [...articles];
         const [movedArticle] = reorderedArticles.splice(currentIndex, 1);
+        const boundedIndex = Math.max(0, Math.min(targetIndex, reorderedArticles.length));
         reorderedArticles.splice(boundedIndex, 0, movedArticle);
 
         const persistedArticles = reorderedArticles.map((article, index) => ({
@@ -1135,6 +1125,24 @@ async function initEditor() {
 
         await Promise.all(persistedArticles.map(article => _dbPut(article)));
         await refreshArticlesList();
+    }
+
+    function setupArticleMoveButtons() {
+        articlesList.querySelectorAll('.article-card-move-up, .article-card-move-down').forEach(btn => {
+            btn.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                const articleId = parseInt(btn.dataset.id, 10);
+                const direction = btn.classList.contains('article-card-move-up') ? -1 : 1;
+                const articles = await _dbGetAll();
+                const currentIndex = articles.findIndex(article => article.id === articleId);
+                if (currentIndex === -1) return;
+
+                const targetIndex = currentIndex + direction;
+                if (targetIndex < 0 || targetIndex >= articles.length) return;
+
+                await moveArticleToIndex(articleId, targetIndex);
+            });
+        });
     }
 
     /**
@@ -1158,15 +1166,18 @@ async function initEditor() {
             return;
         }
         
-        articlesList.innerHTML = articles.map(article => `
+        articlesList.innerHTML = articles.map((article, index) => `
             <div class="article-card-item ${article.id === currentArticleId ? 'active' : ''}" data-id="${article.id}">
                 <div class="article-card-subject">${escapeHtml(article.subject)}</div>
                 <div class="article-card-preview">${escapeHtml(article.preview)}</div>
                 <div class="article-card-footer">
                     <span class="article-card-date">${article.date}</span>
                     <div class="article-card-actions">
-                        <button class="article-card-drag" data-id="${article.id}" onclick="event.stopPropagation()" title="Déplacer l'article" aria-label="Déplacer l'article" draggable="true">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5h.01"/><path d="M10 12h.01"/><path d="M10 19h.01"/><path d="M14 5h.01"/><path d="M14 12h.01"/><path d="M14 19h.01"/></svg>
+                        <button class="article-card-move-up" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Monter l'article" aria-label="Monter l'article" ${index === 0 ? 'disabled' : ''}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                        </button>
+                        <button class="article-card-move-down" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Descendre l'article" aria-label="Descendre l'article" ${index === articles.length - 1 ? 'disabled' : ''}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
                         </button>
                         <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="Supprimer l'article" aria-label="Supprimer l'article">
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
@@ -1190,80 +1201,7 @@ async function initEditor() {
             });
         });
 
-        articlesList.querySelectorAll('.article-card-drag').forEach(btn => {
-            btn.addEventListener('dragstart', event => {
-                draggedArticleId = parseInt(btn.dataset.id, 10);
-                const card = btn.closest('.article-card-item');
-
-                if (!card || !event.dataTransfer) {
-                    return;
-                }
-
-                clearArticleDropIndicators();
-                card.classList.add('dragging');
-                event.dataTransfer.effectAllowed = 'move';
-                event.dataTransfer.setData('text/plain', String(draggedArticleId));
-            });
-
-            btn.addEventListener('dragend', () => {
-                draggedArticleId = null;
-                clearArticleDropIndicators();
-            });
-        });
-
-        articlesList.querySelectorAll('.article-card-item').forEach(card => {
-            card.addEventListener('dragover', event => {
-                if (draggedArticleId === null || parseInt(card.dataset.id, 10) === draggedArticleId) {
-                    return;
-                }
-
-                event.preventDefault();
-                const rect = card.getBoundingClientRect();
-                const placeAfter = event.clientY > rect.top + (rect.height / 2);
-
-                card.classList.toggle('drop-before', !placeAfter);
-                card.classList.toggle('drop-after', placeAfter);
-            });
-
-            card.addEventListener('dragleave', event => {
-                if (!card.contains(event.relatedTarget)) {
-                    card.classList.remove('drop-before', 'drop-after');
-                }
-            });
-
-            card.addEventListener('drop', async event => {
-                if (draggedArticleId === null) {
-                    return;
-                }
-
-                event.preventDefault();
-                const targetId = parseInt(card.dataset.id, 10);
-                if (targetId === draggedArticleId) {
-                    clearArticleDropIndicators();
-                    return;
-                }
-
-                const rect = card.getBoundingClientRect();
-                const placeAfter = event.clientY > rect.top + (rect.height / 2);
-                const articlesSnapshot = await _dbGetAll();
-                const sourceIndex = articlesSnapshot.findIndex(article => article.id === draggedArticleId);
-                const targetIndex = articlesSnapshot.findIndex(article => article.id === targetId);
-
-                if (sourceIndex === -1 || targetIndex === -1) {
-                    clearArticleDropIndicators();
-                    return;
-                }
-
-                let nextIndex = placeAfter ? targetIndex + 1 : targetIndex;
-                if (sourceIndex < nextIndex) {
-                    nextIndex -= 1;
-                }
-
-                clearArticleDropIndicators();
-                await moveArticleToIndex(draggedArticleId, nextIndex);
-                draggedArticleId = null;
-            });
-        });
+        setupArticleMoveButtons();
     }
 
     /**
