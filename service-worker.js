@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scribouillart-editor-v8';
+const CACHE_NAME = 'scribouillart-editor-v9';
 
 const APP_SHELL = [
   './',
@@ -9,9 +9,7 @@ const APP_SHELL = [
   './pwa.js',
   './service-worker.js',
   './manifest.webmanifest',
-  './assets/icons/text.png',
-  './assets/icons/icon-192.png',
-  './assets/icons/icon-512.png'
+  './assets/icons/text.png'
 ];
 
 self.addEventListener('install', (event) => {
