@@ -51,6 +51,11 @@ function setupUpdateButton(registration) {
         renderUpdateButton();
     }
 
+    navigator.serviceWorker.addEventListener('controllerchange', function() {
+        clearUpdateAvailable();
+        window.location.reload();
+    });
+
     function bindInstallingWorker(worker) {
         if (!worker) return;
 
@@ -81,13 +86,13 @@ function setupUpdateButton(registration) {
         const shouldApplyUpdate = window.confirm('Une mise à jour est disponible. Voulez-vous l’appliquer maintenant ?');
         if (!shouldApplyUpdate) return;
 
+        clearUpdateAvailable();
+
         if (registration.waiting) {
-            clearUpdateAvailable();
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });
             return;
         }
 
-        clearUpdateAvailable();
         window.location.reload();
     });
 
