@@ -167,12 +167,18 @@ body.dark-mode {
     --editor-bg-primary: #1a1a1a;
     --editor-bg-secondary: #2d2d2d;
     --editor-bg-tertiary: #3a3a3a;
-    --editor-text-primary: #e0e0e0;
-    --editor-text-secondary: #b0b0b0;
-    --editor-text-muted: #888888;
+    --editor-text-primary: #E5E0E0;
+    --editor-text-secondary: #d7d2d2;
+    --editor-text-muted: #b7b0b0;
     --editor-border-color: #444444;
     --editor-accent-color: #5b9dd9;
     --editor-accent-hover: #4a8ec2;
+}
+
+body.dark-mode .article-subject,
+body.dark-mode .editor-area,
+body.dark-mode .editor-area * {
+    color: #E5E0E0;
 }
 
 body.editor-page {
