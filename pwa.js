@@ -105,9 +105,19 @@ function setupUpdateButton(registration) {
     if (!overlay) return;
 
     var deferredPrompt = null;
+    var installNote = 'L\'installation n\'est pas disponible dans ce navigateur. Ouvre le menu du navigateur et choisit « Installer l\'application ».';
+
     window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
         deferredPrompt = e;
+    });
+
+    window.addEventListener('appinstalled', function() {
+        var note = document.getElementById('welcomeNote');
+        if (note) {
+            note.textContent = 'Application installée avec succès.';
+        }
+        closeOverlay();
     });
 
     // Bouton retour au menu : toujours actif sauf en mode standalone (app installée)
@@ -145,11 +155,13 @@ function setupUpdateButton(registration) {
             deferredPrompt.userChoice.then(function(result) {
                 if (result.outcome === 'accepted') {
                     closeOverlay();
+                } else {
+                    note.textContent = 'L\'installation a été refusée. Tu peux la relancer depuis le menu du navigateur.';
                 }
                 deferredPrompt = null;
             });
         } else {
-            note.textContent = 'Sur Chrome : Menu ⋮ → « Installer l\'application ». Sur iOS : Partager → Sur l\'écran d\'accueil.';
+            note.textContent = installNote;
         }
     });
 })();
