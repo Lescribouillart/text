@@ -112,6 +112,7 @@ async function initEditor() {
     const unlinkBtn = document.getElementById('unlinkBtn');
     const imageBtn = document.getElementById('imageBtn');
     const sourceBtn = document.getElementById('sourceBtn');
+    const organizeToolbarBtn = document.getElementById('organizeToolbarBtn');
     const saveBtn = document.getElementById('saveBtn');
     const saveAsBtn = document.getElementById('saveAsBtn');
     const addBtn = document.getElementById('addBtn');
@@ -144,6 +145,138 @@ async function initEditor() {
 
     // Charger la préférence du mode nuit
     loadDarkModePreference();
+
+    function getToolbarOrder() {
+        const toolbar = document.querySelector('.editor-toolbar');
+        if (!toolbar) return [];
+
+        return Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn)'))
+            .map(btn => btn.id || btn.dataset.command)
+            .filter(Boolean);
+    }
+
+    function saveToolbarOrder() {
+        localStorage.setItem('textToolbarOrder', JSON.stringify(getToolbarOrder()));
+    }
+
+    function applySavedToolbarOrder() {
+        const toolbar = document.querySelector('.editor-toolbar');
+        if (!toolbar) return;
+
+        const savedOrder = JSON.parse(localStorage.getItem('textToolbarOrder') || '[]');
+        if (!Array.isArray(savedOrder) || savedOrder.length === 0) return;
+
+        const draggableButtons = Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn)'));
+        const keyMap = new Map(draggableButtons.map(btn => [(btn.id || btn.dataset.command), btn]));
+
+        const orderedButtons = [];
+        savedOrder.forEach(key => {
+            const btn = keyMap.get(key);
+            if (btn) {
+                orderedButtons.push(btn);
+            }
+        });
+
+        draggableButtons.forEach(btn => {
+            if (!orderedButtons.includes(btn)) {
+                orderedButtons.push(btn);
+            }
+        });
+
+        const orderedNodes = [];
+        let buttonIndex = 0;
+        Array.from(toolbar.children).forEach(child => {
+            if (child.classList && child.classList.contains('toolbar-btn') && child.id !== 'organizeToolbarBtn') {
+                orderedNodes.push(orderedButtons[buttonIndex]);
+                buttonIndex += 1;
+            } else {
+                orderedNodes.push(child);
+            }
+        });
+
+        while (toolbar.firstChild) {
+            toolbar.removeChild(toolbar.firstChild);
+        }
+
+        orderedNodes.forEach(node => toolbar.appendChild(node));
+    }
+
+    function setToolbarOrganizeMode(enabled) {
+        const draggableButtons = document.querySelectorAll('.editor-toolbar .toolbar-btn:not(#organizeToolbarBtn)');
+        draggableButtons.forEach(btn => {
+            btn.draggable = enabled;
+            btn.classList.toggle('toolbar-reorderable', enabled);
+        });
+
+        if (organizeToolbarBtn) {
+            organizeToolbarBtn.classList.toggle('active', enabled);
+            organizeToolbarBtn.setAttribute('aria-pressed', String(enabled));
+        }
+    }
+
+    if (organizeToolbarBtn) {
+        organizeToolbarBtn.addEventListener('click', () => {
+            const isEnabled = organizeToolbarBtn.classList.contains('active');
+            setToolbarOrganizeMode(!isEnabled);
+        });
+
+        organizeToolbarBtn.setAttribute('aria-pressed', 'false');
+    }
+
+    const toolbarReorderableButtons = document.querySelectorAll('.editor-toolbar .toolbar-btn:not(#organizeToolbarBtn)');
+    toolbarReorderableButtons.forEach(btn => {
+        btn.addEventListener('dragstart', (event) => {
+            if (!organizeToolbarBtn || !organizeToolbarBtn.classList.contains('active')) {
+                return;
+            }
+
+            if (event.dataTransfer) {
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', btn.id || btn.dataset.command || '');
+            }
+            btn.classList.add('toolbar-dragging');
+        });
+
+        btn.addEventListener('dragover', (event) => {
+            if (!organizeToolbarBtn || !organizeToolbarBtn.classList.contains('active')) {
+                return;
+            }
+            event.preventDefault();
+        });
+
+        btn.addEventListener('drop', (event) => {
+            if (!organizeToolbarBtn || !organizeToolbarBtn.classList.contains('active')) {
+                return;
+            }
+
+            event.preventDefault();
+            const draggedBtn = document.querySelector('.toolbar-dragging');
+            if (!draggedBtn || draggedBtn === btn) {
+                return;
+            }
+
+            const toolbar = btn.closest('.editor-toolbar');
+            if (!toolbar) return;
+
+            const targetRect = btn.getBoundingClientRect();
+            const shouldInsertAfter = event.clientX > targetRect.left + (targetRect.width / 2);
+
+            if (shouldInsertAfter) {
+                toolbar.insertBefore(draggedBtn, btn.nextSibling);
+            } else {
+                toolbar.insertBefore(draggedBtn, btn);
+            }
+
+            draggedBtn.classList.remove('toolbar-dragging');
+            saveToolbarOrder();
+        });
+
+        btn.addEventListener('dragend', () => {
+            btn.classList.remove('toolbar-dragging');
+        });
+    });
+
+    applySavedToolbarOrder();
 
     // ─── Utilitaires pour l'import de fichiers texte ──────────────────────
     function escapeHtml(text) {

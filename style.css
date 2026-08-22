@@ -444,6 +444,31 @@ body.dark-mode .article-card-delete:hover {
     border-color: var(--editor-border-color);
 }
 
+.organize-toolbar-btn {
+    background: rgba(47, 139, 141, 0.12);
+    border-color: rgba(47, 139, 141, 0.35);
+    color: var(--editor-accent-color);
+}
+
+.organize-toolbar-btn:hover,
+.organize-toolbar-btn.active {
+    background: var(--editor-accent-color);
+    border-color: var(--editor-accent-color);
+    color: #ffffff;
+}
+
+.toolbar-btn.toolbar-reorderable {
+    cursor: grab;
+}
+
+.toolbar-btn.toolbar-reorderable:active,
+.toolbar-btn.toolbar-dragging {
+    cursor: grabbing;
+    opacity: 0.72;
+    border-style: dashed;
+    border-color: var(--editor-accent-color);
+}
+
 .toolbar-btn:active,
 .toolbar-btn.active {
     background: var(--editor-accent-color);
