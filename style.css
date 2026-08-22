@@ -222,7 +222,7 @@ body.editor-page .main {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1.1rem;
+    gap: 0.7rem;
 }
 
 .header-brand {
