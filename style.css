@@ -416,7 +416,7 @@ body.editor-page .sidebar.open {
         min-width: 0;
         padding-left: 8px;
         padding-right: 8px;
-        gap: 6px;
+        gap: 5px;
     }
 
     .sc-actions {
@@ -455,7 +455,7 @@ body.editor-page .sidebar.open {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 0.4rem;
     padding: 0.6rem 2rem 0.8rem;
     max-width: 1200px;
@@ -1103,7 +1103,7 @@ body.dark-mode .article-card-delete:hover {
     box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.12);
     user-select: none;
     backdrop-filter: blur(8px);
-    overflow-x: auto;
+    overflow-x: hidden;
     overflow-y: hidden;
     scrollbar-width: thin;
     -ms-overflow-style: auto;
@@ -1258,8 +1258,8 @@ body.dark-mode .article-card-delete:hover {
 
 /* ─── Barre d'outils style OpenOffice ─── */
 .oo-toolbar {
-    flex-wrap: nowrap;
-    gap: 2px;
+    flex-wrap: wrap;
+    gap: 3px;
     padding: 0.35rem 0.5rem;
     white-space: nowrap;
 }
@@ -1268,17 +1268,41 @@ body.dark-mode .article-card-delete:hover {
     flex-shrink: 0;
 }
 
-.editor-toolbar::-webkit-scrollbar {
-    height: 6px;
+.editor-toolbar .toolbar-end-separator {
+    margin-left: 0;
 }
 
-.editor-toolbar::-webkit-scrollbar-track {
-    background: transparent;
-}
+@media (min-width: 901px) {
+    .editor-toolbar .oo-btn {
+        width: 27px;
+        min-width: 27px;
+        height: 27px;
+    }
 
-.editor-toolbar::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.22);
-    border-radius: 999px;
+    .editor-toolbar .oo-select-style {
+        min-width: 92px;
+        width: 106px;
+    }
+
+    .editor-toolbar .oo-select-font {
+        min-width: 100px;
+        width: 112px;
+    }
+
+    .editor-toolbar .oo-select-size {
+        min-width: 48px;
+        width: 54px;
+    }
+
+    .editor-toolbar .toolbar-search-wrap {
+        min-width: 100px;
+        max-width: 130px;
+    }
+
+    .editor-toolbar .toolbar-separator {
+        margin-left: 2px;
+        margin-right: 2px;
+    }
 }
 
 .toolbar-search-wrap {
@@ -3274,15 +3298,15 @@ body.dyslexia-mode .setting-label {
     }
 
     .editor-toolbar {
-        overflow-x: auto;
+        overflow-x: hidden;
         overflow-y: hidden;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         -webkit-overflow-scrolling: touch;
         border-radius: 4px 4px 0 0;
     }
 
     .oo-toolbar {
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
     }
 
     .toolbar-search-wrap {
