@@ -13,63 +13,9 @@ var _legacyDefaultTracks = [
     'XSXEaikz0Bc',
     'blAFxjhg62k'
 ];
-var tracks = (function() {
-    try {
-        var saved = localStorage.getItem('scribouillart_tracks');
-        if (!saved) return _defaultTracks.slice();
-
-        var parsed = JSON.parse(saved);
-        if (!Array.isArray(parsed)) return _defaultTracks.slice();
-        if (parsed.length === 0) return [];
-
-        var cleaned = parsed.filter(function(track) {
-            if (!track || !track.type || track.type !== 'local') return true;
-            return !(track.url && typeof track.url === 'string' && track.url.indexOf('blob:') === 0);
-        });
-
-        var isLegacyDefaults = cleaned.length === _legacyDefaultTracks.length && cleaned.every(function(track, index) {
-            return track && track.id === _legacyDefaultTracks[index];
-        });
-
-        if (isLegacyDefaults) {
-            localStorage.removeItem('scribouillart_tracks');
-            return _defaultTracks.slice();
-        }
-
-        if (cleaned.length !== parsed.length) {
-            tracks = cleaned;
-            _saveTracks();
-        }
-
-        return cleaned;
-    } catch(e) { return _defaultTracks.slice(); }
-})();
-
-function _saveTracks() {
-    try {
-        localStorage.setItem('scribouillart_tracks', JSON.stringify(tracks.map(function(track) {
-            if (!track || track.type !== 'local') return track;
-            var safe = Object.assign({}, track);
-            delete safe.url;
-            return safe;
-        })));
-    } catch(e) {}
-}
-
-function _normalizeTrackForAccount(track, index) {
-    var safeTrack = track || {};
-    return {
-        id: String(safeTrack.id || 'track-' + (index + 1)),
-        title: String(safeTrack.title || 'Untitled track'),
-        type: safeTrack.type === 'local' ? 'local' : 'youtube',
-        source: safeTrack.type === 'local' ? 'local' : 'youtube',
-        url: safeTrack.type === 'local' ? null : (safeTrack.url || null),
-        thumb: safeTrack.thumb || null,
-        sortOrder: Number(index),
-        createdAt: safeTrack.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-    };
-}
+// Les pistes ne sont jamais conservées dans le navigateur : elles vivent dans le compte
+// Supabase (table user_media) et sont chargées en mémoire à la connexion.
+var tracks = [];
 
 function isEnglishUi() {
     try {
@@ -80,180 +26,195 @@ function isEnglishUi() {
     }
 }
 
-async function syncUserTracksToAccount({ silent } = {}) {
+function _trackErrorMessage(error) {
+    if (!error) return 'Erreur inconnue.';
+    var parts = [error.message || String(error)];
+    if (error.code) parts.push('code ' + error.code);
+    if (error.hint) parts.push(error.hint);
+    return parts.join(' – ');
+}
+
+function _isCloudTrack(track) {
+    return !!track && track.type !== 'local';
+}
+
+async function _getTrackAccount() {
     var client = window.noteSupabase;
     if (!client) {
-        if (!silent) window.alert(isEnglishUi() ? 'Supabase is not initialized.' : 'Supabase n’est pas initialisé.');
-        return;
+        throw new Error('Le service de compte (Supabase) n’est pas disponible.');
     }
 
-    var sessionResponse = await client.auth.getSession();
-    var session = sessionResponse && sessionResponse.data ? sessionResponse.data.session : null;
-    if (!session || !session.access_token) {
-        if (!silent) window.alert(isEnglishUi() ? 'You must be logged in to sync tracks.' : 'Vous devez être connecté pour synchroniser les pistes.');
-        return;
+    var response = await client.auth.getSession();
+    var session = response && response.data ? response.data.session : null;
+    if (!session) {
+        throw new Error('Vous devez être connecté pour enregistrer vos pistes.');
     }
 
+    return { client: client, userId: session.user.id };
+}
+
+function _trackToRow(track, position, userId) {
+    var title = String(track.title || 'Untitled track');
+    var now = new Date().toISOString();
+    return {
+        id: String(track.rowId || track.id),
+        user_id: userId,
+        type: 'youtube',
+        title: title,
+        source: 'youtube',
+        payload: { id: String(track.id), title: title, type: 'youtube', source: 'youtube' },
+        sortOrder: Number(position),
+        createdAt: track.createdAt || now,
+        updatedAt: now
+    };
+}
+
+// Enregistre UNE piste dans le compte et attend la confirmation du serveur.
+async function saveTrackToAccount(track, position) {
+    var account = await _getTrackAccount();
+    var row = _trackToRow(track, position, account.userId);
+
+    var result = await account.client
+        .from('user_media')
+        .upsert(row, { onConflict: 'user_id,id' })
+        .select();
+
+    if (result.error) throw result.error;
+    if (!result.data || !result.data.length) {
+        throw new Error('Le serveur n’a pas confirmé l’enregistrement.');
+    }
+
+    track.rowId = row.id;
+    track.createdAt = row.createdAt;
+    return result.data[0];
+}
+
+// Supprime UNE piste du compte (jamais de suppression « en masse »).
+async function removeTrackFromAccount(track) {
+    var account = await _getTrackAccount();
+
+    var result = await account.client
+        .from('user_media')
+        .delete()
+        .eq('user_id', account.userId)
+        .eq('id', String(track.rowId || track.id));
+
+    if (result.error) throw result.error;
+}
+
+function _cueCurrentTrack() {
+    var track = tracks[currentTrackIndex];
+    if (ytPlayer && ytPlayerReady && track && !isLocalTrack(track)) {
+        try {
+            ytPlayer.cueVideoById({ videoId: track.id, startSeconds: 0 });
+        } catch (e) {}
+    }
+}
+
+// Anciennes pistes enregistrées dans le navigateur par les versions précédentes :
+// envoyées une seule fois vers le compte, puis supprimées du navigateur.
+async function _importLegacyTracks() {
+    var raw = null;
     try {
-        var rows = (Array.isArray(tracks) ? tracks : []).map(function(track, index) {
-            return {
-                id: session.user.id + ':' + String(track && track.id ? track.id : 'track-' + (index + 1)),
-                user_id: session.user.id,
-                type: track && track.type === 'local' ? 'local' : 'youtube',
-                title: String((track && track.title) || 'Untitled track'),
-                source: track && track.type === 'local' ? 'local' : 'youtube',
-                payload: _normalizeTrackForAccount(track, index),
-                "sortOrder": Number(index),
-                "createdAt": (track && track.createdAt) || new Date().toISOString(),
-                "updatedAt": new Date().toISOString()
+        raw = localStorage.getItem('scribouillart_tracks');
+    } catch (e) {
+        return;
+    }
+    if (!raw) return;
+
+    var legacy = [];
+    try {
+        legacy = JSON.parse(raw);
+    } catch (e) {
+        legacy = [];
+    }
+    if (!Array.isArray(legacy)) legacy = [];
+
+    var candidates = legacy.filter(function(track) {
+        if (!track || !track.id || track.type === 'local') return false;
+        return !tracks.some(function(known) { return known.id === String(track.id); });
+    });
+
+    var onlyDefaults = candidates.length === _legacyDefaultTracks.length && candidates.every(function(track, index) {
+        return String(track.id) === _legacyDefaultTracks[index];
+    });
+
+    if (!onlyDefaults) {
+        for (var i = 0; i < candidates.length; i++) {
+            var imported = {
+                id: String(candidates[i].id),
+                title: String(candidates[i].title || candidates[i].id),
+                type: 'youtube'
             };
-        });
-
-        if (rows.length) {
-            var { error } = await client
-                .from('user_media')
-                .upsert(rows, { onConflict: 'user_id,id' })
-                .select('id');
-
-            if (error) {
-                throw new Error(
-                    (error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.')) +
-                    (error.code ? ' (' + error.code + ')' : '') +
-                    (error.hint ? ' : ' + error.hint : '')
-                );
-            }
+            await saveTrackToAccount(imported, tracks.length);
+            tracks.push(imported);
         }
-
-        var remoteResponse = await client
-            .from('user_media')
-            .select('id')
-            .eq('user_id', session.user.id);
-
-        if (remoteResponse.error) {
-            throw new Error(remoteResponse.error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
-        }
-
-        var localIds = new Set(rows.map(function(row) { return String(row.id); }));
-        var deletedIds = (remoteResponse.data || [])
-            .map(function(row) { return String(row.id); })
-            .filter(function(id) { return !localIds.has(id); });
-
-        if (deletedIds.length) {
-            var deleteResponse = await client
-                .from('user_media')
-                .delete()
-                .eq('user_id', session.user.id)
-                .in('id', deletedIds);
-
-            if (deleteResponse.error) {
-                throw new Error(deleteResponse.error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
-            }
-        }
-
-        localStorage.removeItem('note.sync.pending.tracks.' + session.user.id);
-        return true;
-    } catch (error) {
-        localStorage.setItem('note.sync.pending.tracks.' + session.user.id, 'true');
-        console.warn(isEnglishUi() ? 'Automatic track sync failed' : 'Synchronisation automatique des pistes échouée', error);
-        window.dispatchEvent(new CustomEvent('note:sync-error', {
-            detail: { kind: 'tracks', message: error.message || 'Erreur réseau' }
-        }));
-        if (!silent) {
-            window.alert(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
-        }
-        return false;
     }
-}
-
-async function syncUserTracksToAccountIfLoggedIn() {
-    if (!window.noteSupabase) return;
-    var sessionResponse = await window.noteSupabase.auth.getSession();
-    var session = sessionResponse && sessionResponse.data ? sessionResponse.data.session : null;
-    if (!session || !session.access_token) return;
-    return syncUserTracksToAccount({ silent: true });
-}
-
-async function restoreUserTracksFromAccount() {
-    var client = window.noteSupabase;
-    if (!client) return;
-
-    var sessionResponse = await client.auth.getSession();
-    var session = sessionResponse && sessionResponse.data ? sessionResponse.data.session : null;
-    if (!session || !session.access_token) return;
-
-    try {
-        var { data, error } = await client
-            .from('user_media')
-            .select('*')
-            .eq('user_id', session.user.id)
-            .order('sortOrder', { ascending: false });
-
-        if (error) {
-            throw new Error(error.message || 'Impossible de restaurer les pistes.');
-        }
-
-        var rows = Array.isArray(data) ? data : [];
-
-        var restored = rows
-            .filter(function(row) { return row && row.payload; })
-            .map(function(row) {
-                var payload = row.payload || {};
-                return {
-                    id: String(payload.id || row.id),
-                    title: String(payload.title || 'Untitled track'),
-                    type: payload.type === 'local' ? 'local' : 'youtube',
-                    source: payload.source === 'local' ? 'local' : 'youtube',
-                    url: payload.url || null,
-                    thumb: payload.thumb || null,
-                    createdAt: payload.createdAt || row.createdAt,
-                    updatedAt: payload.updatedAt || row.updatedAt
-                };
-            })
-            .filter(function(track) { return track && track.id; });
-
-        // Le compte Supabase est la seule source de vérité : on reflète exactement
-        // son contenu, y compris l'absence totale de piste.
-        tracks = restored;
-        currentTrackIndex = 0;
-        _saveTracks();
-        await _hydrateLocalTracksFromIndexedDB();
-        updateTrackTitle();
-    } catch (error) {
-        console.warn('Restauration des pistes du compte échouée', error);
-    }
-}
-
-function clearLocalMediaCache() {
-    try {
-        if (ytPlayer && ytPlayerReady && typeof ytPlayer.pauseVideo === 'function') {
-            ytPlayer.pauseVideo();
-        }
-    } catch (e) {}
-
-    if (localAudioPlayer) {
-        try { localAudioPlayer.pause(); } catch (e) {}
-    }
-
-    tracks = [];
-    currentTrackIndex = 0;
 
     try {
         localStorage.removeItem('scribouillart_tracks');
     } catch (e) {}
+}
 
-    _openLocalTracksDB().then(function(db) {
-        if (!db) return;
-        var tx = db.transaction('tracks', 'readwrite');
-        tx.objectStore('tracks').clear();
-    }).catch(function() {});
+// Charge les pistes du compte en mémoire (appelé à la connexion).
+async function loadTracksFromAccount() {
+    var account = await _getTrackAccount();
 
+    var result = await account.client
+        .from('user_media')
+        .select('*')
+        .eq('user_id', account.userId)
+        .order('sortOrder', { ascending: true });
+
+    if (result.error) throw result.error;
+
+    tracks = (result.data || [])
+        .map(function(row) {
+            var payload = row.payload || {};
+            return {
+                id: String(payload.id || row.id),
+                rowId: String(row.id),
+                title: String(payload.title || row.title || 'Untitled track'),
+                type: 'youtube',
+                createdAt: row.createdAt
+            };
+        })
+        .filter(function(track) { return track.id; });
+    currentTrackIndex = 0;
+
+    try {
+        await _importLegacyTracks();
+    } catch (error) {
+        console.warn('Import des anciennes pistes reporté', error);
+    }
+
+    updateTrackTitle();
+    _cueCurrentTrack();
+    return tracks;
+}
+
+function clearLocalMediaCache() {
+    try {
+        if (ytPlayer && ytPlayerReady && typeof ytPlayer.stopVideo === 'function') {
+            ytPlayer.stopVideo();
+        }
+    } catch (e) {}
+
+    if (localAudioPlayer) {
+        try {
+            localAudioPlayer.pause();
+            localAudioPlayer.removeAttribute('src');
+            localAudioPlayer.load();
+        } catch (e) {}
+    }
+
+    tracks = [];
+    currentTrackIndex = 0;
     updateTrackTitle();
     updateMusicUI(false);
 }
 
-window.syncUserTracksToAccountIfLoggedIn = syncUserTracksToAccountIfLoggedIn;
-window.syncUserTracksToAccount = syncUserTracksToAccount;
-window.restoreUserTracksFromAccount = restoreUserTracksFromAccount;
+window.loadTracksFromAccount = loadTracksFromAccount;
 window.clearLocalMediaCache = clearLocalMediaCache;
 
 function readFileAsDataUrl(file) {
@@ -262,67 +223,6 @@ function readFileAsDataUrl(file) {
         reader.onload = function() { resolve(reader.result); };
         reader.onerror = function() { reject(new Error('Impossible de lire le fichier audio local.')); };
         reader.readAsDataURL(file);
-    });
-}
-
-function _openLocalTracksDB() {
-    return new Promise(function(resolve, reject) {
-        if (!('indexedDB' in window)) {
-            resolve(null);
-            return;
-        }
-
-        var request = indexedDB.open('textplaystore_local_tracks', 1);
-        request.onupgradeneeded = function() {
-            var db = request.result;
-            if (!db.objectStoreNames.contains('tracks')) {
-                db.createObjectStore('tracks');
-            }
-        };
-        request.onsuccess = function() { resolve(request.result); };
-        request.onerror = function() { reject(request.error || new Error('Erreur IndexedDB')); };
-    });
-}
-
-function _storeLocalTrackData(track) {
-    return _openLocalTracksDB().then(function(db) {
-        if (!db || !track || track.type !== 'local') return null;
-        return new Promise(function(resolve, reject) {
-            var tx = db.transaction('tracks', 'readwrite');
-            var store = tx.objectStore('tracks');
-            store.put(track.url || '', track.id);
-            tx.oncomplete = function() { resolve(track); };
-            tx.onerror = function() { reject(tx.error || new Error('Impossible de sauvegarder la piste locale.')); };
-        });
-    });
-}
-
-function _getLocalTrackData(track) {
-    return _openLocalTracksDB().then(function(db) {
-        if (!db || !track || track.type !== 'local') return null;
-        return new Promise(function(resolve, reject) {
-            var tx = db.transaction('tracks', 'readonly');
-            var store = tx.objectStore('tracks');
-            var request = store.get(track.id);
-            request.onsuccess = function() { resolve(request.result || null); };
-            request.onerror = function() { reject(request.error || new Error('Impossible de lire la piste locale.')); };
-        });
-    }).catch(function() { return null; });
-}
-
-function _hydrateLocalTracksFromIndexedDB() {
-    if (!Array.isArray(tracks)) return Promise.resolve();
-
-    var localTracks = tracks.filter(function(track) { return track && track.type === 'local' && !track.url; });
-    if (!localTracks.length) return Promise.resolve();
-
-    return Promise.all(localTracks.map(function(track) {
-        return _getLocalTrackData(track).then(function(dataUrl) {
-            if (dataUrl) track.url = dataUrl;
-            return track;
-        });
-    })).then(function() {
-        if (typeof updateTrackTitle === 'function') updateTrackTitle();
     });
 }
 
@@ -380,11 +280,21 @@ function _showManageTracksModal() {
         modal.querySelector('#_manageClose').addEventListener('click', close);
 
         modal.querySelectorAll('._delTrackBtn').forEach(function(btn) {
-            btn.addEventListener('click', function() {
+            btn.addEventListener('click', async function() {
                 var idx = parseInt(btn.dataset.idx);
+                var track = tracks[idx];
+                if (!track) return;
+
+                if (_isCloudTrack(track)) {
+                    try {
+                        await removeTrackFromAccount(track);
+                    } catch (error) {
+                        window.alert((isEnglishUi() ? 'The track could not be deleted from your account.' : 'La piste n’a pas pu être supprimée de votre compte.') + '\n\n' + _trackErrorMessage(error));
+                        return;
+                    }
+                }
+
                 tracks.splice(idx, 1);
-                _saveTracks();
-                syncUserTracksToAccountIfLoggedIn();
                 if (tracks.length === 0) {
                     currentTrackIndex = 0;
                     updateTrackTitle();
@@ -436,6 +346,7 @@ function _showAddTrackModal() {
         '<input id="_addUrl" type="text" placeholder="https://www.youtube.com/watch?v=..." style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid #555;background:#2a2a2a;color:#f1f1f1;font-size:13px;box-sizing:border-box;margin-bottom:12px">',
         '<label style="font-size:12px;color:#aaa;display:block;margin-bottom:4px">' + displayedTitleLabel + '</label>',
         '<input id="_addTitle" type="text" placeholder="My radio, my playlist…" style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid #555;background:#2a2a2a;color:#f1f1f1;font-size:13px;box-sizing:border-box;margin-bottom:18px">',
+        '<p id="_addError" style="display:none;margin:-8px 0 14px;font-size:12px;line-height:1.4;color:#ff8a8a;max-width:320px"></p>',
         '<div style="display:flex;gap:10px;justify-content:flex-end">',
         '<button id="_addCancel" style="background:none;border:none;color:#888;cursor:pointer;font-size:13px;padding:6px 12px">' + cancelLabel + '</button>',
         '<button id="_addConfirm" style="background:#4a8ec2;border:none;border-radius:6px;color:#fff;cursor:pointer;font-size:13px;padding:6px 16px">' + addLabel + '</button>',
@@ -465,16 +376,40 @@ function _showAddTrackModal() {
             return;
         }
 
-        tracks.push({ id: id, title: title });
-        _saveTracks();
-        var synced = await syncUserTracksToAccountIfLoggedIn();
-        if (synced === false) {
-            tracks.pop();
-            _saveTracks();
-            urlInput.style.borderColor = '#d63638';
-            urlInput.focus();
+        var existingIndex = -1;
+        for (var i = 0; i < tracks.length; i++) {
+            if (tracks[i] && tracks[i].id === id) { existingIndex = i; break; }
+        }
+
+        // Piste déjà présente : on la sélectionne sans créer de doublon.
+        if (existingIndex !== -1) {
+            close();
+            currentTrackIndex = existingIndex;
+            updateTrackTitle();
+            if (ytPlayer && ytPlayerReady) {
+                ytPlayer.loadVideoById({ videoId: id, startSeconds: 0 });
+                ytPlayer.playVideo();
+                updateMusicUI(true);
+            }
             return;
         }
+
+        var track = { id: id, title: title, type: 'youtube' };
+        var confirmButton = this;
+        var errorBox = modal.querySelector('#_addError');
+        confirmButton.disabled = true;
+        errorBox.style.display = 'none';
+
+        try {
+            await saveTrackToAccount(track, tracks.length);
+        } catch (error) {
+            confirmButton.disabled = false;
+            errorBox.textContent = (isEnglishUi() ? 'The track could not be saved to your account: ' : 'La piste n’a pas pu être enregistrée sur votre compte : ') + _trackErrorMessage(error);
+            errorBox.style.display = 'block';
+            return;
+        }
+
+        tracks.push(track);
         close();
 
         // Aller directement sur la piste ajoutée
@@ -754,10 +689,9 @@ async function handleLocalAudioSelection(event) {
             url: dataUrl
         };
 
+        // Fichier audio local : lecture pour la session en cours uniquement.
+        // Il n'est ni conservé dans le navigateur ni envoyé au compte.
         tracks.push(localTrack);
-        await _storeLocalTrackData(localTrack);
-        _saveTracks();
-        syncUserTracksToAccountIfLoggedIn();
 
         currentTrackIndex = tracks.length - 1;
         updateTrackTitle();
@@ -902,9 +836,7 @@ function changeTrack(direction) {
     if (manageBtn) manageBtn.addEventListener('click', _showManageTracksModal);
     if (progressBar) progressBar.addEventListener('click', seekProgressBar);
 
-    _hydrateLocalTracksFromIndexedDB().then(function() {
-        updateTrackTitle();
-    });
+    updateTrackTitle();
 
     playBtn.addEventListener('click', playCurrentTrack);
 

@@ -1,26 +1,83 @@
 
-// ─── IndexedDB ─────────────────────────────────────────────────────────────
-const _DB_NAME = 'scribouillart_db';
-const _DB_VERSION = 1;
-const _DB_STORE = 'articles';
-let _db = null;
+// ─── Stockage des cartes : Supabase uniquement ─────────────────────────────
+// Le contenu de l'utilisateur n'est jamais conservé dans le navigateur
+// (ni IndexedDB, ni localStorage). Chaque écriture part vers le compte Supabase
+// et n'est affichée qu'une fois confirmée par le serveur. Les cartes chargées
+// restent seulement en mémoire pour la session en cours.
 
 // Backend sécurisé (service role) requis pour les opérations admin comme la suppression de compte.
 const BACKEND_API_BASE_URL = 'https://note-backend-ateu.onrender.com';
 
-function _openDB() {
-    return new Promise((resolve, reject) => {
-        if (_db) { resolve(_db); return; }
-        const req = indexedDB.open(_DB_NAME, _DB_VERSION);
-        req.onupgradeneeded = (e) => {
-            const database = e.target.result;
-            if (!database.objectStoreNames.contains(_DB_STORE)) {
-                database.createObjectStore(_DB_STORE, { keyPath: 'id' });
-            }
-        };
-        req.onsuccess = (e) => { _db = e.target.result; resolve(_db); };
-        req.onerror = () => reject(req.error);
-    });
+const _LEGACY_DB_NAME = 'scribouillart_db';
+const _LEGACY_DB_STORE = 'articles';
+let _cloudUserId = null;
+let _cardsCache = [];
+
+function _cloudClient() {
+    return window.noteSupabase || null;
+}
+
+function _setCloudUser(userId) {
+    const nextUserId = userId || null;
+    if (_cloudUserId !== nextUserId) {
+        _cardsCache = [];
+    }
+    _cloudUserId = nextUserId;
+}
+
+function _assertCloudReady() {
+    const client = _cloudClient();
+    if (!client) {
+        throw new Error('Le service de compte (Supabase) n’est pas disponible.');
+    }
+    if (!_cloudUserId) {
+        throw new Error('Vous devez être connecté pour enregistrer vos données.');
+    }
+    return client;
+}
+
+function _cloudErrorMessage(error) {
+    if (!error) return 'Erreur inconnue.';
+    const parts = [error.message || String(error)];
+    if (error.code) parts.push(`code ${error.code}`);
+    if (error.hint) parts.push(error.hint);
+    return parts.join(' – ');
+}
+
+function _reportCloudError(prefix, error) {
+    console.error(prefix, error);
+    window.alert(`${prefix}\n\n${_cloudErrorMessage(error)}`);
+}
+
+function _rowToArticle(row) {
+    const stamp = row.updatedAt || row.createdAt || '';
+    const parsed = stamp ? new Date(stamp) : null;
+    return {
+        id: Number(row.id),
+        subject: String(row.subject || ''),
+        preview: String(row.preview || ''),
+        content: String(row.content || ''),
+        color: String(row.color || ''),
+        sortOrder: Number(row.sortOrder ?? 0),
+        createdAt: row.createdAt || '',
+        updatedAt: row.updatedAt || '',
+        date: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString('fr-FR') : ''
+    };
+}
+
+function _articleToRow(article, now) {
+    const known = _cardsCache.find(card => card.id === Number(article.id));
+    return {
+        id: Number(article.id),
+        user_id: _cloudUserId,
+        subject: String(article.subject || ''),
+        preview: String(article.preview || ''),
+        content: String(article.content || ''),
+        color: String(article.color || ''),
+        sortOrder: Number(article.sortOrder ?? 0),
+        createdAt: known?.createdAt || article.createdAt || now,
+        updatedAt: now
+    };
 }
 
 function _sortArticlesForDisplay(articles) {
@@ -44,73 +101,193 @@ function _sortArticlesForDisplay(articles) {
     });
 }
 
-async function _normalizeArticleOrder(articles) {
-    const sortedArticles = _sortArticlesForDisplay(articles);
-    const normalizedArticles = sortedArticles.map((article, index) => ({
-        ...article,
-        sortOrder: sortedArticles.length - index
-    }));
-
-    const needsNormalization = normalizedArticles.some((article, index) => {
-        const original = sortedArticles[index];
-        return original.sortOrder !== article.sortOrder;
-    });
-
-    if (!needsNormalization) {
-        return sortedArticles;
+async function _cardsReload() {
+    const client = _cloudClient();
+    const userId = _cloudUserId;
+    if (!client || !userId) {
+        _cardsCache = [];
+        return _cardsCache;
     }
 
-    await Promise.all(normalizedArticles.map(article => _dbPut(article)));
-    return normalizedArticles;
+    const { data, error } = await client
+        .from('user_cards')
+        .select('*')
+        .eq('user_id', userId);
+
+    if (error) throw error;
+    if (userId !== _cloudUserId) return _cardsCache;
+
+    _cardsCache = (data || []).map(_rowToArticle);
+    return _cardsCache;
 }
 
 async function _dbGetAll() {
-    const db = await _openDB();
-    const articles = await new Promise((resolve, reject) => {
-        const req = db.transaction(_DB_STORE, 'readonly').objectStore(_DB_STORE).getAll();
-        req.onsuccess = () => resolve(req.result || []);
-        req.onerror = () => reject(req.error);
+    return _sortArticlesForDisplay(_cardsCache).map(card => ({ ...card }));
+}
+
+async function _dbPutMany(articles) {
+    const client = _assertCloudReady();
+    if (!articles.length) return [];
+
+    const now = new Date().toISOString();
+    const rows = articles.map(article => _articleToRow(article, now));
+
+    const { data, error } = await client
+        .from('user_cards')
+        .upsert(rows, { onConflict: 'user_id,id' })
+        .select();
+
+    if (error) throw error;
+    if (!data || data.length !== rows.length) {
+        throw new Error('Le serveur n’a pas confirmé l’enregistrement.');
+    }
+
+    const saved = data.map(_rowToArticle);
+    saved.forEach((card) => {
+        const index = _cardsCache.findIndex(existing => existing.id === card.id);
+        if (index === -1) {
+            _cardsCache.push(card);
+        } else {
+            _cardsCache[index] = card;
+        }
+    });
+    return saved;
+}
+
+async function _dbPut(article) {
+    const [saved] = await _dbPutMany([article]);
+    return saved;
+}
+
+async function _dbDelete(id) {
+    const client = _assertCloudReady();
+    const cardId = Number(id);
+
+    const { error } = await client
+        .from('user_cards')
+        .delete()
+        .eq('user_id', _cloudUserId)
+        .eq('id', cardId);
+
+    if (error) throw error;
+    _cardsCache = _cardsCache.filter(card => card.id !== cardId);
+}
+
+// ─── Anciennes données locales (versions précédentes de l'application) ──────
+// Si un navigateur contient encore des cartes créées avant le passage au compte,
+// elles sont envoyées une seule fois vers le compte connecté, puis supprimées
+// du navigateur. Rien n'est supprimé tant que l'envoi n'a pas réussi, et cette
+// opération ne doit JAMAIS bloquer l'application (une base verrouillée par un
+// autre onglet ne répond pas) : tout est borné dans le temps.
+
+function _withTimeout(promise, ms, fallback) {
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(fallback), ms);
+        promise.then(
+            (value) => { clearTimeout(timer); resolve(value); },
+            () => { clearTimeout(timer); resolve(fallback); }
+        );
+    });
+}
+
+// Retourne la liste des anciennes cartes, ou null si elles n'ont pas pu être lues.
+function _legacyReadCards() {
+    const read = new Promise(async (resolve, reject) => {
+        const cards = [];
+
+        try {
+            const raw = localStorage.getItem('scribouillart_articles');
+            const parsed = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) cards.push(...parsed);
+        } catch (error) {
+            console.warn('Anciennes cartes localStorage illisibles', error);
+        }
+
+        if (!('indexedDB' in window)) {
+            resolve(cards);
+            return;
+        }
+
+        try {
+            if (indexedDB.databases) {
+                const databases = await indexedDB.databases();
+                if (!databases.some(database => database.name === _LEGACY_DB_NAME)) {
+                    resolve(cards);
+                    return;
+                }
+            }
+
+            const request = indexedDB.open(_LEGACY_DB_NAME);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const db = request.result;
+                if (!db.objectStoreNames.contains(_LEGACY_DB_STORE)) {
+                    db.close();
+                    resolve(cards);
+                    return;
+                }
+                const getAll = db.transaction(_LEGACY_DB_STORE, 'readonly').objectStore(_LEGACY_DB_STORE).getAll();
+                getAll.onsuccess = () => {
+                    db.close();
+                    resolve(cards.concat(getAll.result || []));
+                };
+                getAll.onerror = () => {
+                    db.close();
+                    reject(getAll.error);
+                };
+            };
+        } catch (error) {
+            reject(error);
+        }
     });
 
-    return _normalizeArticleOrder(articles);
+    return _withTimeout(read, 4000, null);
 }
 
-function _dbPut(article) {
-    return _openDB().then(db => new Promise((resolve, reject) => {
-        const req = db.transaction(_DB_STORE, 'readwrite').objectStore(_DB_STORE).put(article);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    }));
+function _legacyDeleteDatabase(name) {
+    return _withTimeout(new Promise((resolve) => {
+        if (!('indexedDB' in window)) {
+            resolve();
+            return;
+        }
+        const request = indexedDB.deleteDatabase(name);
+        request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    }), 3000);
 }
 
-function _dbDelete(id) {
-    return _openDB().then(db => new Promise((resolve, reject) => {
-        const req = db.transaction(_DB_STORE, 'readwrite').objectStore(_DB_STORE).delete(id);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    }));
-}
-
-function _dbClear() {
-    return _openDB().then(db => new Promise((resolve, reject) => {
-        const req = db.transaction(_DB_STORE, 'readwrite').objectStore(_DB_STORE).clear();
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    }));
-}
-
-async function _migrateFromLocalStorage() {
-    try {
-        const stored = localStorage.getItem('scribouillart_articles');
-        if (!stored) return;
-        const articles = JSON.parse(stored);
-        if (!articles || articles.length === 0) return;
-        for (const article of articles) { await _dbPut(article); }
-        localStorage.removeItem('scribouillart_articles');
-        console.log(`Migration : ${articles.length} article(s) migré(s) vers IndexedDB`);
-    } catch (e) {
-        console.warn('Migration localStorage → IndexedDB échouée', e);
+async function _importLegacyCards() {
+    const legacyCards = await _legacyReadCards();
+    if (legacyCards === null) {
+        // Lecture impossible pour l'instant : on ne supprime rien, nouvel essai à la prochaine connexion.
+        return;
     }
+
+    const knownIds = new Set(_cardsCache.map(card => card.id));
+    const missing = legacyCards
+        .filter(card => card && Number.isFinite(Number(card.id)) && !knownIds.has(Number(card.id)))
+        .map((card) => {
+            const created = new Date(Number(card.id));
+            return {
+                ...card,
+                id: Number(card.id),
+                createdAt: Number.isNaN(created.getTime()) ? undefined : created.toISOString()
+            };
+        });
+
+    if (missing.length) {
+        await _dbPutMany(missing);
+    }
+
+    try {
+        localStorage.removeItem('scribouillart_articles');
+        localStorage.removeItem('scribouillart_editor_content');
+        localStorage.removeItem('scribouillart_editor_subject');
+        localStorage.removeItem('scribouillart_editor_timestamp');
+    } catch (error) {
+        console.warn('Nettoyage des anciennes données locales impossible', error);
+    }
+    await _legacyDeleteDatabase(_LEGACY_DB_NAME);
+    await _legacyDeleteDatabase('textplaystore_local_tracks');
 }
 
 // Initialiser l'éditeur
@@ -168,13 +345,6 @@ async function initEditor() {
     let draggedArticleId = null;
     let isAddButtonLocked = false;
     let savedEditorSelection = null;
-
-    // Charger le contenu sauvegardé au démarrage
-    loadFromLocalStorage();
-
-    // Ouvrir IndexedDB et migrer les données existantes
-    await _openDB();
-    await _migrateFromLocalStorage();
 
     if (articlesList) {
         await refreshArticlesList();
@@ -266,9 +436,8 @@ async function initEditor() {
                 return;
             }
 
-            await saveArticleToList(subject, editor.innerHTML, { forceNew: !currentArticleId });
-            const synced = await syncUserCardsToAccountIfLoggedIn();
-            if (synced !== false) {
+            const saved = await saveArticleToList(subject, editor.innerHTML, { forceNew: !currentArticleId });
+            if (saved) {
                 hasUnsavedChanges = false;
                 markAsSaved();
                 showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
@@ -566,6 +735,7 @@ async function initEditor() {
         hasUnsavedChanges = true;
         markAsModified();
         updateWordCounter();
+        scheduleAutoSave();
     });
 
     editor.addEventListener('keyup', () => {
@@ -579,6 +749,7 @@ async function initEditor() {
     articleSubject.addEventListener('input', () => {
         hasUnsavedChanges = true;
         markAsModified();
+        scheduleAutoSave();
     });
 
     // Bouton Mode Nuit
@@ -1795,141 +1966,66 @@ async function initEditor() {
         accountDeleteBtn?.classList.toggle('hidden', !showSessionButtons);
     }
 
-    async function syncUserCardsToAccount({ silent = false } = {}) {
-        if (!supabaseClient) {
-            if (!silent) window.alert(t('supabaseNotReady', 'Supabase is not initialized.'));
-            return;
+    // Identifiant du dernier compte appliqué. `undefined` tant qu'aucune session n'a été évaluée.
+    // Les évènements d'authentification répétés (retour sur l'onglet, renouvellement du jeton)
+    // concernent le même compte : ils ne doivent jamais recharger ni effacer les données.
+    let appliedAccountUserId;
+
+    async function loadAccountData() {
+        try {
+            await _cardsReload();
+        } catch (error) {
+            _reportCloudError('Vos cartes n’ont pas pu être chargées depuis votre compte.', error);
         }
 
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (!session?.access_token) {
-            if (!silent) window.alert(t('accountSyncRequired', 'You must be connected to sync your cards.'));
-            return;
+        currentArticleId = null;
+        await refreshArticlesList();
+        renderCardsScreen();
+
+        // musique.js est chargé après ce fichier : on attend qu'il soit prêt avant de charger les pistes.
+        for (let attempt = 0; attempt < 100 && !window.loadTracksFromAccount; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
         }
 
         try {
-            const articles = await _dbGetAll();
-            const serializedCards = (articles || []).map((card, index) => ({
-                id: Number(card.id ?? index + 1),
-                subject: String(card.subject || t('untitled', 'Untitled')),
-                preview: String(card.preview || ''),
-                content: String(card.content || ''),
-                color: String(card.color || ''),
-                sortOrder: Number(card.sortOrder ?? index),
-                createdAt: String(card.createdAt || new Date().toISOString()),
-                updatedAt: String(card.updatedAt || new Date().toISOString()),
-                user_id: session.user.id
-            }));
-
-            if (serializedCards.length) {
-                const { error } = await supabaseClient
-                    .from('user_cards')
-                    .upsert(serializedCards, { onConflict: 'user_id,id' })
-                    .select('id');
-
-                if (error) {
-                    throw new Error(`${error.message || t('accountSyncError', 'Error while syncing cards.')}${error.code ? ` (${error.code})` : ''}${error.hint ? ` : ${error.hint}` : ''}`);
-                }
-            }
-
-            const { data: remoteCards, error: remoteCardsError } = await supabaseClient
-                .from('user_cards')
-                .select('id')
-                .eq('user_id', session.user.id);
-
-            if (remoteCardsError) {
-                throw new Error(remoteCardsError.message || t('accountSyncError', 'Error while syncing cards.'));
-            }
-
-            const localIds = new Set(serializedCards.map(card => card.id));
-            const deletedIds = (remoteCards || [])
-                .map(card => Number(card.id))
-                .filter(id => !localIds.has(id));
-
-            if (deletedIds.length) {
-                const { error: deleteError } = await supabaseClient
-                    .from('user_cards')
-                    .delete()
-                    .eq('user_id', session.user.id)
-                    .in('id', deletedIds);
-
-                if (deleteError) {
-                    throw new Error(deleteError.message || t('accountSyncError', 'Error while syncing cards.'));
-                }
-            }
-
-            if (!silent) window.alert(t('accountSyncSuccess', 'Your cards have been saved to your account.'));
-            localStorage.removeItem(`note.sync.pending.cards.${session.user.id}`);
-            return true;
+            await window.loadTracksFromAccount?.();
         } catch (error) {
-            localStorage.setItem(`note.sync.pending.cards.${session.user.id}`, 'true');
-            console.warn('Synchronisation automatique des cartes échouée', error);
-            showStatus(`Cartes enregistrées sur cet appareil. Synchronisation du compte indisponible : ${error.message || 'erreur réseau'}`, 'error');
-            if (!silent) {
-                window.alert(error.message || t('accountSyncError', 'Error while syncing cards.'));
-            }
-            return false;
+            _reportCloudError('Vos pistes n’ont pas pu être chargées depuis votre compte.', error);
         }
     }
 
-    async function syncUserCardsToAccountIfLoggedIn() {
-        if (!supabaseClient) return;
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (!session?.access_token) return;
-        return syncUserCardsToAccount({ silent: true });
+    async function applyAccountSession(session) {
+        const userId = session?.user?.id || null;
+
+        if (userId === appliedAccountUserId) return;
+        appliedAccountUserId = userId;
+
+        if (!userId) {
+            await clearAccountBoundLocalContent();
+            await syncAccountSessionState();
+            setAccountGateActive(true);
+            setRoute('account');
+            return;
+        }
+
+        _setCloudUser(userId);
+        await syncAccountSessionState();
+        await loadAccountData();
+        setAccountGateActive(false);
+        setRoute('editor');
+        importLegacyDataInBackground(userId);
     }
 
-    async function restoreUserMediaFromAccount() {
-        if (!supabaseClient || typeof window.restoreUserTracksFromAccount !== 'function') return;
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (!session?.access_token) return;
-        await window.restoreUserTracksFromAccount();
-    }
-
-    async function restoreUserCardsFromAccount() {
-        if (!supabaseClient) return;
-
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (!session?.access_token) return;
-
+    // Reprise des anciennes cartes locales : en arrière-plan, sans jamais bloquer l'application.
+    async function importLegacyDataInBackground(userId) {
         try {
-            const { data, error } = await supabaseClient
-                .from('user_cards')
-                .select('*')
-                .eq('user_id', session.user.id)
-                .order('sortOrder', { ascending: false });
-
-            if (error) {
-                throw new Error(error.message || 'Impossible de restaurer les cartes.');
+            await _importLegacyCards();
+            if (userId === appliedAccountUserId) {
+                await refreshArticlesList();
+                renderCardsScreen();
             }
-
-            if (!Array.isArray(data)) {
-                throw new Error('Réponse invalide lors du chargement des cartes du compte.');
-            }
-
-            const cards = Array.isArray(data) ? data : [];
-            const restoredCards = cards.map(card => ({
-                    ...card,
-                    id: Number(card.id),
-                    subject: String(card.subject || t('untitled', 'Untitled')),
-                    preview: String(card.preview || ''),
-                    content: String(card.content || ''),
-                    color: String(card.color || ''),
-                    sortOrder: Number(card.sortOrder || 0),
-                    createdAt: String(card.createdAt || new Date().toISOString()),
-                    updatedAt: String(card.updatedAt || new Date().toISOString())
-                }));
-
-            await _dbClear();
-            await Promise.all(restoredCards.map(card => _dbPut(card)));
-            currentArticleId = null;
-            renderCardsScreen?.();
-            await refreshArticlesList();
-            return true;
         } catch (error) {
-            console.warn('Impossible de restaurer les cartes depuis le compte', error);
-            showStatus(`Impossible de charger les cartes du compte : ${error.message || 'erreur réseau'}`, 'error');
-            return false;
+            console.warn('Import des anciennes cartes locales reporté', error);
         }
     }
 
@@ -2014,9 +2110,6 @@ async function initEditor() {
             });
             accountSignOutBtn?.classList.remove('hidden');
             accountDeleteBtn?.classList.remove('hidden');
-            setAccountGateActive(false);
-            await restoreUserCardsFromAccount();
-            await restoreUserMediaFromAccount();
             return;
         }
 
@@ -2025,32 +2118,25 @@ async function initEditor() {
         updateAccountSessionButtons(nextMode, false);
     }
 
+    // Vide tout ce qui appartient au compte précédent (mémoire et affichage).
+    // Rien n'est conservé dans le navigateur : les données restent sur Supabase.
     async function clearAccountBoundLocalContent() {
+        clearTimeout(autoSaveTimer);
         pendingAvatarDataUrl = '';
         saveStoredAccountAvatar('');
         applyStoredAccountAvatar();
-        await _dbClear();
-        articlesList?.replaceChildren();
-        if (cardsScreenList) cardsScreenList.replaceChildren();
+        _setCloudUser(null);
+        currentAccountSession = null;
+        currentArticleId = null;
         if (articleSubject) articleSubject.value = '';
         if (editor) editor.innerHTML = '';
-        currentArticleId = null;
-        try {
-            localStorage.removeItem('scribouillart_editor_content');
-            localStorage.removeItem('scribouillart_editor_subject');
-            localStorage.removeItem('scribouillart_editor_timestamp');
-            for (const key of Object.keys(localStorage)) {
-                if (key.startsWith('note.sync.pending.cards.') ||
-                    key.startsWith('note.sync.pending.tracks.')) {
-                    localStorage.removeItem(key);
-                }
-            }
-        } catch (error) {
-            console.warn('Impossible de nettoyer le brouillon local', error);
-        }
+        updateWordCounter();
+        hasUnsavedChanges = false;
+        markAsSaved();
         window.clearLocalMediaCache?.();
         await refreshArticlesList();
-        renderCardsScreen?.();
+        renderCardsScreen();
+        if (searchResultsList) searchResultsList.innerHTML = '';
     }
 
     async function deleteCurrentAccount() {
@@ -2097,15 +2183,48 @@ async function initEditor() {
                 throw new Error(result.error || 'Erreur lors de la suppression du compte.');
             }
 
-            await supabaseClient.auth.signOut();
-            await syncAccountSessionState();
-            clearAccountBoundLocalContent();
+            // Compte supprimé : on efface aussi ses données (au mieux, le jeton reste valide un court instant).
+            try {
+                await Promise.all([
+                    supabaseClient.from('user_cards').delete().eq('user_id', session.user.id),
+                    supabaseClient.from('user_media').delete().eq('user_id', session.user.id)
+                ]);
+            } catch (purgeError) {
+                console.warn('Nettoyage des données du compte supprimé impossible', purgeError);
+            }
+
+            await signOutLocally();
+            await applyAccountSession(null);
             window.alert(t('deleteAccountSuccess', 'Your account has been deleted successfully.'));
         } catch (error) {
             const isTimeout = error.name === 'AbortError';
             window.alert(isTimeout
                 ? t('deleteAccountTimeout', 'The account deletion server is not responding. Please try again in a few moments.')
                 : (error.message || t('deleteAccountError', 'Error while deleting the account.')));
+        }
+    }
+
+    // Déconnexion locale : ne dépend d'aucune requête réseau, elle ne peut donc pas échouer.
+    async function signOutLocally() {
+        let error = null;
+        try {
+            const result = await supabaseClient.auth.signOut({ scope: 'local' });
+            error = result?.error || null;
+        } catch (signOutError) {
+            error = signOutError;
+        }
+
+        if (error) {
+            console.warn('Déconnexion Supabase signalée en erreur, nettoyage manuel de la session', error);
+            try {
+                for (const key of Object.keys(localStorage)) {
+                    if (key.startsWith('sb-') && key.endsWith('-auth-token')) {
+                        localStorage.removeItem(key);
+                    }
+                }
+            } catch (storageError) {
+                console.warn('Impossible de nettoyer la session locale', storageError);
+            }
         }
     }
 
@@ -2118,57 +2237,10 @@ async function initEditor() {
     if (accountSignOutBtn && supabaseClient) {
         accountSignOutBtn.addEventListener('click', async () => {
             currentAccountMode = 'signin';
-            const syncResults = await Promise.allSettled([
-                syncUserCardsToAccount({ silent: true }),
-                window.syncUserTracksToAccount
-                    ? window.syncUserTracksToAccount({ silent: true })
-                    : Promise.resolve(true)
-            ]);
-            const hasSyncWarning = syncResults.some(result =>
-                result.status === 'rejected' || result.value === false
-            );
-
-            let error = null;
-            try {
-                const result = await supabaseClient.auth.signOut({ scope: 'local' });
-                error = result?.error || null;
-            } catch (signOutError) {
-                error = signOutError;
-            }
-
-            if (error) {
-                console.warn('Déconnexion locale Supabase signalée en erreur', error);
-                try {
-                    for (const key of Object.keys(localStorage)) {
-                        if (key.startsWith('sb-') && key.endsWith('-auth-token')) {
-                            localStorage.removeItem(key);
-                        }
-                    }
-                } catch (storageError) {
-                    console.warn('Impossible de nettoyer la session locale', storageError);
-                }
-            }
-
+            await signOutLocally();
             accountForm?.reset();
             accountLoginForm?.reset();
-            currentAccountSession = null;
-            await clearAccountBoundLocalContent();
-            setAccountGateActive(true);
-            setRoute('account');
-            setAccountMode('signin');
-            updateAccountSessionButtons('signin', false);
-            accountSessionStatusField?.classList.add('hidden');
-            accountDisplayNameField?.classList.add('hidden');
-            accountAvatarField?.classList.add('hidden');
-            if (accountSessionStatus) accountSessionStatus.value = '';
-            try {
-                await syncAccountSessionState();
-            } catch (stateError) {
-                console.warn('Actualisation de l’état après déconnexion impossible', stateError);
-            }
-            if (hasSyncWarning) {
-                console.warn('Certaines données seront resynchronisées à la prochaine connexion.');
-            }
+            await applyAccountSession(null);
         });
     }
 
@@ -2185,26 +2257,25 @@ async function initEditor() {
         document.body.classList.remove('startup-locked');
     }
 
-    async function enforceAccountGateOnStartup() {
+    async function initAccountSession() {
         document.body.classList.add('startup-locked');
 
-        if (!supabaseClient) {
-            setAccountGateActive(true);
-            setRoute('account');
-            clearStartupLock();
-            return;
-        }
+        try {
+            if (!supabaseClient) {
+                setAccountGateActive(true);
+                setRoute('account');
+                return;
+            }
 
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (session) {
-            setAccountGateActive(false);
-            setRoute('editor');
-        } else {
-            await clearAccountBoundLocalContent();
+            const { data } = await supabaseClient.auth.getSession();
+            await applyAccountSession(data?.session || null);
+        } catch (error) {
+            console.error('Initialisation du compte impossible', error);
             setAccountGateActive(true);
             setRoute('account');
+        } finally {
+            clearStartupLock();
         }
-        clearStartupLock();
     }
 
     if (accountForm && supabaseClient) {
@@ -2273,7 +2344,7 @@ async function initEditor() {
                 return;
             }
 
-            const { error } = await supabaseClient.auth.signInWithPassword({
+            const { data, error } = await supabaseClient.auth.signInWithPassword({
                 email,
                 password
             });
@@ -2284,33 +2355,20 @@ async function initEditor() {
             }
 
             accountLoginForm.reset();
-            await syncAccountSessionState();
-            setAccountGateActive(false);
-            setRoute('editor');
-            window.alert(t('loginSuccess', 'Login successful.'));
+            await applyAccountSession(data?.session || null);
         });
     }
 
     if (supabaseClient) {
-        supabaseClient.auth.onAuthStateChange(async () => {
-            await syncAccountSessionState();
+        // Callback synchrone : on ne doit jamais attendre un appel Supabase à l'intérieur
+        // (risque de blocage documenté). Le travail est reporté, et les évènements qui
+        // concernent le même compte (retour sur l'onglet, jeton renouvelé) sont ignorés.
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+            if (event === 'INITIAL_SESSION') return;
+            setTimeout(() => { applyAccountSession(session); }, 0);
         });
-        syncAccountSessionState();
-        enforceAccountGateOnStartup();
+        initAccountSession();
     }
-
-    window.addEventListener('online', async () => {
-        if (!supabaseClient) return;
-        const { data } = await supabaseClient.auth.getSession();
-        if (!data?.session) return;
-        await syncUserCardsToAccount({ silent: true });
-        await window.syncUserTracksToAccount?.({ silent: true });
-    });
-
-    window.addEventListener('note:sync-error', (event) => {
-        const message = event.detail?.message || 'erreur réseau';
-        showStatus(`Pistes enregistrées sur cet appareil. Synchronisation du compte indisponible : ${message}`, 'error');
-    });
 
     settingsOverlay?.addEventListener('click', (event) => {
         if (event.target === settingsOverlay) {
@@ -2473,8 +2531,11 @@ async function initEditor() {
                                 const articleToUpdate = articleList.find((entry) => entry.id === articleId);
                                 if (!articleToUpdate) return;
                                 articleToUpdate.color = color;
-                                await _dbPut(articleToUpdate);
-                                await syncUserCardsToAccountIfLoggedIn();
+                                try {
+                                    await _dbPut(articleToUpdate);
+                                } catch (error) {
+                                    _reportCloudError('La couleur n’a pas pu être enregistrée sur votre compte.', error);
+                                }
                                 menu.remove();
                                 renderCardsScreen();
                             });
@@ -2496,8 +2557,11 @@ async function initEditor() {
                             const articleToUpdate = articleList.find((entry) => entry.id === articleId);
                             if (!articleToUpdate) return;
                             articleToUpdate.color = '';
-                            await _dbPut(articleToUpdate);
-                            await syncUserCardsToAccountIfLoggedIn();
+                            try {
+                                await _dbPut(articleToUpdate);
+                            } catch (error) {
+                                _reportCloudError('La couleur n’a pas pu être enregistrée sur votre compte.', error);
+                            }
                             menu.remove();
                             renderCardsScreen();
                         });
@@ -2522,8 +2586,12 @@ async function initEditor() {
                     event.stopPropagation();
                     const articleId = Number(button.dataset.articleId);
                     if (!confirm(t('deleteCardConfirmation', 'Delete this card?'))) return;
-                    await _dbDelete(articleId);
-                    await syncUserCardsToAccountIfLoggedIn();
+                    try {
+                        await _dbDelete(articleId);
+                    } catch (error) {
+                        _reportCloudError('La carte n’a pas pu être supprimée de votre compte.', error);
+                        return;
+                    }
                     if (currentArticleId === articleId) {
                         currentArticleId = null;
                         articleSubject.value = '';
@@ -2940,9 +3008,8 @@ async function initEditor() {
                     window.alert(t('subjectRequired', 'Please enter a subject before adding the article.'));
                     return;
                 }
-                await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
-                const synced = await syncUserCardsToAccountIfLoggedIn();
-                if (synced !== false) {
+                const saved = await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
+                if (saved) {
                     markAsSaved();
                     showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
                 }
@@ -2981,7 +3048,6 @@ async function initEditor() {
                 }
                 hasUnsavedChanges = true;
                 markAsModified();
-                saveToLocalStorage();
                 editor.focus();
             };
 
@@ -3188,8 +3254,6 @@ async function initEditor() {
 
     // Avertir avant de quitter si des modifications ne sont pas enregistrées
     window.addEventListener('beforeunload', (e) => {
-        saveToLocalStorage(true);
-        
         if (hasUnsavedChanges) {
             e.preventDefault();
             e.returnValue = t('unsavedChangesLeave', 'You have unsaved changes. Do you really want to leave?');
@@ -3479,7 +3543,8 @@ async function initEditor() {
     }
 
     /**
-     * Sauvegarde l'article dans la liste (IndexedDB)
+     * Enregistre l'article dans le compte Supabase.
+     * Retourne true uniquement si le serveur a confirmé l'enregistrement.
      */
     async function saveArticleToList(subject, content, options = {}) {
         const forceNew = options.forceNew === true;
@@ -3492,13 +3557,44 @@ async function initEditor() {
             subject: subject,
             content: content,
             preview: getTextPreview(content),
-            date: new Date().toLocaleString('fr-FR'),
             color: existingArticle?.color ?? '',
             sortOrder: existingArticle?.sortOrder ?? ((articles[0]?.sortOrder ?? 0) + 1)
         };
-        await _dbPut(article);
+
+        try {
+            await _dbPut(article);
+        } catch (error) {
+            if (options.silent) {
+                console.error('Enregistrement automatique impossible', error);
+            } else {
+                _reportCloudError('La carte n’a pas pu être enregistrée sur votre compte.', error);
+            }
+            return false;
+        }
+
         currentArticleId = article.id;
         await refreshArticlesList();
+        return true;
+    }
+
+    let autoSaveTimer = null;
+
+    // Sauvegarde automatique : uniquement pour une carte déjà enregistrée sur le compte.
+    function scheduleAutoSave() {
+        if (!getSettings().autoSave || !currentArticleId) return;
+
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(async () => {
+            const subject = articleSubject.value.trim();
+            const content = editor.innerHTML;
+            if (!subject || !currentArticleId) return;
+
+            const saved = await saveArticleToList(subject, content, { silent: true });
+            if (saved && editor.innerHTML === content && articleSubject.value.trim() === subject) {
+                hasUnsavedChanges = false;
+                markAsSaved();
+            }
+        }, 1500);
     }
 
     function hexToRgba(hex, alpha = 1) {
@@ -3537,9 +3633,12 @@ async function initEditor() {
             sortOrder: reorderedArticles.length - index
         }));
 
-        await Promise.all(persistedArticles.map(article => _dbPut(article)));
+        try {
+            await _dbPutMany(persistedArticles);
+        } catch (error) {
+            _reportCloudError('Le nouvel ordre des cartes n’a pas pu être enregistré sur votre compte.', error);
+        }
         await refreshArticlesList();
-        await syncUserCardsToAccountIfLoggedIn();
     }
 
     function setupArticleMoveButtons() {
@@ -3661,9 +3760,12 @@ async function initEditor() {
                     if (!currentArticle) return;
 
                     currentArticle.color = picker.value;
-                    await _dbPut(currentArticle);
+                    try {
+                        await _dbPut(currentArticle);
+                    } catch (error) {
+                        _reportCloudError('La couleur n’a pas pu être enregistrée sur votre compte.', error);
+                    }
                     await refreshArticlesList();
-                    await syncUserCardsToAccountIfLoggedIn();
                 };
 
                 picker.onblur = () => picker.remove();
@@ -3674,7 +3776,7 @@ async function initEditor() {
     }
 
     /**
-     * Charge un article depuis la liste (IndexedDB)
+     * Charge un article depuis la liste
      */
     async function loadArticleFromList(id) {
         if (hasUnsavedChanges && !confirm(t('loadArticleConfirmation', 'Load this article? Unsaved changes will be lost.'))) {
@@ -3698,20 +3800,24 @@ async function initEditor() {
     }
 
     /**
-     * Supprime un article de la liste (IndexedDB)
+     * Supprime un article de la liste (compte Supabase)
      */
     async function deleteArticleFromList(id) {
         if (!confirm(t('deleteArticleConfirmation', 'Are you sure you want to delete this article?'))) {
             return;
         }
-        
-        await _dbDelete(id);
-        await syncUserCardsToAccountIfLoggedIn();
-        
+
+        try {
+            await _dbDelete(id);
+        } catch (error) {
+            _reportCloudError('La carte n’a pas pu être supprimée de votre compte.', error);
+            return;
+        }
+
         if (currentArticleId === id) {
             currentArticleId = null;
         }
-        
+
         await refreshArticlesList();
         showStatus('✓ Article supprimé !', 'success');
     }
@@ -3723,49 +3829,6 @@ async function initEditor() {
         const div = document.createElement('div');
         div.textContent = text;
         return div.innerHTML;
-    }
-
-    /**
-     * Sauvegarde dans le localStorage
-     */
-    function saveToLocalStorage() {
-        const content = editor.innerHTML;
-        const subject = articleSubject.value;
-        const timestamp = new Date().toLocaleString('fr-FR');
-        
-        try {
-            localStorage.setItem('scribouillart_editor_content', content);
-            localStorage.setItem('scribouillart_editor_subject', subject);
-            localStorage.setItem('scribouillart_editor_timestamp', timestamp);
-        } catch (e) {
-            console.error('Erreur sauvegarde automatique');
-        }
-    }
-
-    /**
-     * Charge depuis le localStorage
-     */
-    function loadFromLocalStorage() {
-        const savedContent = localStorage.getItem('scribouillart_editor_content');
-        const savedSubject = localStorage.getItem('scribouillart_editor_subject');
-
-        // Nettoyage d'un ancien texte d'aide persistant qui ne doit plus jamais s'afficher.
-        const obsoletePlaceholders = [
-            'Commencez à écrire ou tapez / pour choisir un bloc',
-            'Start writing or type / to choose a block'
-        ];
-        const isObsoletePlaceholder = savedContent && obsoletePlaceholders.some((text) => savedContent.includes(text));
-
-        if (isObsoletePlaceholder) {
-            localStorage.removeItem('scribouillart_editor_content');
-        } else if (savedContent) {
-            editor.innerHTML = savedContent;
-            updateWordCounter();
-        }
-
-        if (savedSubject) {
-            articleSubject.value = savedSubject;
-        }
     }
 
     /**

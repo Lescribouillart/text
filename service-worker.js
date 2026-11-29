@@ -1,13 +1,12 @@
-const CACHE_NAME = 'note-pwa-v19';
+const CACHE_NAME = 'note-pwa-v21';
 
 const APP_SHELL = [
   './',
   './index.html',
   './style.css',
-  './style.css?v=13',
   './style.css?v=18',
-  './publication.js?v=19',
-  './musique.js?v=19',
+  './publication.js?v=21',
+  './musique.js?v=21',
   './publication.js',
   './musique.js',
   './pwa.js',
@@ -113,14 +112,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cross-origin (ex: YouTube): network-first
-  event.respondWith(
-    (async () => {
-      try {
-        return await fetch(request);
-      } catch (err) {
-        return new Response('', { status: 503, statusText: 'Offline' });
-      }
-    })()
-  );
+  // Requêtes externes (Supabase, YouTube…) : on laisse le navigateur les gérer lui-même.
+  // Le Service Worker ne doit jamais fabriquer de fausse réponse (ex. un 503 vide),
+  // sinon les vraies erreurs réseau sont masquées.
+  return;
 });
