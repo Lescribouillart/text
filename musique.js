@@ -112,10 +112,15 @@ async function syncUserTracksToAccount({ silent } = {}) {
         if (rows.length) {
             var { error } = await client
                 .from('user_media')
-                .upsert(rows, { onConflict: 'user_id,id' });
+                .upsert(rows, { onConflict: 'user_id,id' })
+                .select('id');
 
             if (error) {
-                throw new Error(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
+                throw new Error(
+                    (error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.')) +
+                    (error.code ? ' (' + error.code + ')' : '') +
+                    (error.hint ? ' : ' + error.hint : '')
+                );
             }
         }
 
@@ -177,11 +182,6 @@ async function restoreUserTracksFromAccount() {
     if (!session || !session.access_token) return;
 
     try {
-        if (localStorage.getItem('note.sync.pending.tracks.' + session.user.id) === 'true') {
-            await syncUserTracksToAccount({ silent: true });
-            return;
-        }
-
         var { data, error } = await client
             .from('user_media')
             .select('*')
@@ -454,7 +454,7 @@ function _showAddTrackModal() {
     modal.querySelector('#_addCancel').addEventListener('click', close);
     overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
 
-    modal.querySelector('#_addConfirm').addEventListener('click', function() {
+    modal.querySelector('#_addConfirm').addEventListener('click', async function() {
         var url   = urlInput.value.trim();
         var title = titleInput.value.trim() || url;
         var id    = _extractYouTubeId(url);
@@ -467,7 +467,14 @@ function _showAddTrackModal() {
 
         tracks.push({ id: id, title: title });
         _saveTracks();
-        syncUserTracksToAccountIfLoggedIn();
+        var synced = await syncUserTracksToAccountIfLoggedIn();
+        if (synced === false) {
+            tracks.pop();
+            _saveTracks();
+            urlInput.style.borderColor = '#d63638';
+            urlInput.focus();
+            return;
+        }
         close();
 
         // Aller directement sur la piste ajoutée

@@ -267,12 +267,12 @@ async function initEditor() {
             }
 
             await saveArticleToList(subject, editor.innerHTML, { forceNew: !currentArticleId });
-            hasUnsavedChanges = false;
-            markAsSaved();
-            showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
-
-            // Pousse aussi la carte vers le compte Supabase si l'utilisateur est connecté.
-            await syncUserCardsToAccountIfLoggedIn();
+            const synced = await syncUserCardsToAccountIfLoggedIn();
+            if (synced !== false) {
+                hasUnsavedChanges = false;
+                markAsSaved();
+                showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
+            }
         });
     }
 
@@ -1824,10 +1824,11 @@ async function initEditor() {
             if (serializedCards.length) {
                 const { error } = await supabaseClient
                     .from('user_cards')
-                    .upsert(serializedCards, { onConflict: 'user_id,id' });
+                    .upsert(serializedCards, { onConflict: 'user_id,id' })
+                    .select('id');
 
                 if (error) {
-                    throw new Error(error.message || t('accountSyncError', 'Error while syncing cards.'));
+                    throw new Error(`${error.message || t('accountSyncError', 'Error while syncing cards.')}${error.code ? ` (${error.code})` : ''}${error.hint ? ` : ${error.hint}` : ''}`);
                 }
             }
 
@@ -1892,11 +1893,6 @@ async function initEditor() {
         if (!session?.access_token) return;
 
         try {
-            if (localStorage.getItem(`note.sync.pending.cards.${session.user.id}`) === 'true') {
-                await syncUserCardsToAccount({ silent: true });
-                return;
-            }
-
             const { data, error } = await supabaseClient
                 .from('user_cards')
                 .select('*')
@@ -2945,8 +2941,11 @@ async function initEditor() {
                     return;
                 }
                 await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
-                markAsSaved();
-                await syncUserCardsToAccountIfLoggedIn();
+                const synced = await syncUserCardsToAccountIfLoggedIn();
+                if (synced !== false) {
+                    markAsSaved();
+                    showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
+                }
             } finally {
                 setTimeout(() => { isAddButtonLocked = false; }, 250);
             }
