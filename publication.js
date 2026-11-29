@@ -2152,9 +2152,7 @@ async function initEditor() {
                 console.warn('Actualisation de l’état après déconnexion impossible', stateError);
             }
             if (hasSyncWarning) {
-                window.alert('Déconnexion réussie. Certaines données restent conservées sur cet appareil et seront resynchronisées à la prochaine connexion.');
-            } else {
-                window.alert(t('signOutSuccess', 'Disconnection successful.'));
+                console.warn('Certaines données seront resynchronisées à la prochaine connexion.');
             }
         });
     }
