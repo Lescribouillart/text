@@ -1870,10 +1870,9 @@ async function initEditor() {
             return true;
         } catch (error) {
             localStorage.setItem(`note.sync.pending.cards.${session.user.id}`, 'true');
-            if (silent) {
-                console.warn('Synchronisation automatique des cartes échouée', error);
-                showStatus('Cartes conservées sur cet appareil, synchronisation différée.', 'error');
-            } else {
+            console.warn('Synchronisation automatique des cartes échouée', error);
+            showStatus(`Cartes enregistrées sur cet appareil. Synchronisation du compte indisponible : ${error.message || 'erreur réseau'}`, 'error');
+            if (!silent) {
                 window.alert(error.message || t('accountSyncError', 'Error while syncing cards.'));
             }
             return false;
@@ -2305,6 +2304,19 @@ async function initEditor() {
         syncAccountSessionState();
         enforceAccountGateOnStartup();
     }
+
+    window.addEventListener('online', async () => {
+        if (!supabaseClient) return;
+        const { data } = await supabaseClient.auth.getSession();
+        if (!data?.session) return;
+        await syncUserCardsToAccount({ silent: true });
+        await window.syncUserTracksToAccount?.({ silent: true });
+    });
+
+    window.addEventListener('note:sync-error', (event) => {
+        const message = event.detail?.message || 'erreur réseau';
+        showStatus(`Pistes enregistrées sur cet appareil. Synchronisation du compte indisponible : ${message}`, 'error');
+    });
 
     settingsOverlay?.addEventListener('click', (event) => {
         if (event.target === settingsOverlay) {

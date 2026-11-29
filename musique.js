@@ -149,9 +149,11 @@ async function syncUserTracksToAccount({ silent } = {}) {
         return true;
     } catch (error) {
         localStorage.setItem('note.sync.pending.tracks.' + session.user.id, 'true');
-        if (silent) {
-            console.warn(isEnglishUi() ? 'Automatic track sync failed' : 'Synchronisation automatique des pistes échouée', error);
-        } else {
+        console.warn(isEnglishUi() ? 'Automatic track sync failed' : 'Synchronisation automatique des pistes échouée', error);
+        window.dispatchEvent(new CustomEvent('note:sync-error', {
+            detail: { kind: 'tracks', message: error.message || 'Erreur réseau' }
+        }));
+        if (!silent) {
             window.alert(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
         }
         return false;
