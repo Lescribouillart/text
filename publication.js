@@ -41,6 +41,9 @@ function _cloudErrorMessage(error) {
     const parts = [error.message || String(error)];
     if (error.code) parts.push(`code ${error.code}`);
     if (error.hint) parts.push(error.hint);
+    if (/failed to fetch/i.test(String(error.message || error))) {
+        parts.push('connexion au serveur impossible (réseau, bloqueur de contenu ou jeton de connexion trop volumineux)');
+    }
     return parts.join(' – ');
 }
 
@@ -1634,72 +1637,113 @@ async function initEditor() {
     const accountSignOutBtn = document.getElementById('accountSignOutBtn');
     const accountDeleteBtn = document.getElementById('accountDeleteBtn');
     const supabaseClient = window.noteSupabase;
-    const ACCOUNT_NICKNAME_STORAGE_KEY = 'note.account.displayName';
-    const ACCOUNT_AVATAR_STORAGE_KEY = 'note.account.avatar';
+    const ACCOUNT_AVATAR_ROW_ID = 'profile-avatar';
+    // Le jeton d'accès accompagne CHAQUE requête. Au-delà de cette taille le serveur la rejette
+    // sans réponse exploitable (« Failed to fetch »). Un jeton normal fait 1 à 2 Ko.
+    const MAX_ACCESS_TOKEN_LENGTH = 12000;
     let currentAccountSession = null;
     let currentAccountMode = 'signup';
 
+    // Pseudo et photo restent en mémoire pour la session : rien n'est conservé dans le navigateur.
+    let accountNickname = '';
+    let accountAvatarDataUrl = '';
+
     function getStoredAccountNickname() {
-        try {
-            return localStorage.getItem(ACCOUNT_NICKNAME_STORAGE_KEY) || '';
-        } catch (error) {
-            return '';
-        }
+        return accountNickname;
     }
 
     function saveStoredAccountNickname(value) {
-        try {
-            if (value && value.trim()) {
-                localStorage.setItem(ACCOUNT_NICKNAME_STORAGE_KEY, value.trim());
-            } else {
-                localStorage.removeItem(ACCOUNT_NICKNAME_STORAGE_KEY);
-            }
-        } catch (error) {
-            console.warn('Impossible d’enregistrer le pseudo du compte', error);
-        }
+        accountNickname = (value || '').trim();
     }
 
     function getStoredAccountAvatar() {
-        try {
-            return localStorage.getItem(ACCOUNT_AVATAR_STORAGE_KEY) || '';
-        } catch (error) {
-            return '';
-        }
+        return accountAvatarDataUrl;
     }
 
-    async function syncStoredAccountAvatarToSupabase(dataUrl) {
-        if (!supabaseClient || !currentAccountSession) return;
+    // La photo n'est JAMAIS écrite dans les métadonnées du compte (user_metadata) : elles sont
+    // recopiées dans le jeton d'accès, et une photo en alourdit assez pour bloquer toutes les requêtes.
+    // Elle est enregistrée dans la table user_media, comme les autres données de l'utilisateur.
+    async function syncStoredAccountAvatarToSupabase(dataUrl, options = {}) {
+        if (!supabaseClient || !currentAccountSession) return false;
+        const userId = currentAccountSession.user.id;
 
         try {
-            await supabaseClient.auth.updateUser({
-                data: {
-                    avatar: dataUrl || null
-                }
-            });
+            if (dataUrl) {
+                const now = new Date().toISOString();
+                const { data, error } = await supabaseClient
+                    .from('user_media')
+                    .upsert({
+                        id: ACCOUNT_AVATAR_ROW_ID,
+                        user_id: userId,
+                        type: 'avatar',
+                        title: 'Photo de profil',
+                        source: 'profile',
+                        payload: { avatar: dataUrl },
+                        sortOrder: -1,
+                        createdAt: now,
+                        updatedAt: now
+                    }, { onConflict: 'user_id,id' })
+                    .select('id');
+
+                if (error) throw error;
+                if (!data || !data.length) throw new Error('Le serveur n’a pas confirmé l’enregistrement.');
+            } else {
+                const { error } = await supabaseClient
+                    .from('user_media')
+                    .delete()
+                    .eq('user_id', userId)
+                    .eq('id', ACCOUNT_AVATAR_ROW_ID);
+
+                if (error) throw error;
+            }
+            return true;
         } catch (error) {
-            console.warn('Impossible de synchroniser la photo de profil sur le compte', error);
+            if (!options.silent) {
+                _reportCloudError('La photo de profil n’a pas pu être enregistrée sur votre compte.', error);
+            }
+            return false;
         }
     }
 
     async function restoreStoredAccountAvatarFromSupabase(session) {
-        const sessionAvatar = session?.user?.user_metadata?.avatar || '';
-        if (!sessionAvatar) return;
+        let avatar = '';
 
-        saveStoredAccountAvatar(sessionAvatar);
-        pendingAvatarDataUrl = sessionAvatar;
+        try {
+            const { data, error } = await supabaseClient
+                .from('user_media')
+                .select('payload')
+                .eq('user_id', session.user.id)
+                .eq('id', ACCOUNT_AVATAR_ROW_ID)
+                .limit(1);
+
+            if (error) throw error;
+            avatar = (data && data[0] && data[0].payload && data[0].payload.avatar) || '';
+        } catch (error) {
+            console.warn('Photo de profil du compte indisponible', error);
+        }
+
+        // Anciennes versions : la photo était stockée dans les métadonnées du compte.
+        // On la reprend dans la table, puis on tente de la retirer des métadonnées.
+        const legacyAvatar = (session.user.user_metadata && session.user.user_metadata.avatar) || '';
+        if (legacyAvatar) {
+            if (!avatar) {
+                avatar = legacyAvatar;
+                await syncStoredAccountAvatarToSupabase(legacyAvatar, { silent: true });
+            }
+            try {
+                await supabaseClient.auth.updateUser({ data: { avatar: null } });
+            } catch (error) {
+                console.warn('Photo de profil à retirer des métadonnées du compte', error);
+            }
+        }
+
+        saveStoredAccountAvatar(avatar);
+        pendingAvatarDataUrl = avatar;
         applyStoredAccountAvatar();
     }
 
     function saveStoredAccountAvatar(dataUrl) {
-        try {
-            if (dataUrl) {
-                localStorage.setItem(ACCOUNT_AVATAR_STORAGE_KEY, dataUrl);
-            } else {
-                localStorage.removeItem(ACCOUNT_AVATAR_STORAGE_KEY);
-            }
-        } catch (error) {
-            console.warn('Impossible d’enregistrer la photo de profil', error);
-        }
+        accountAvatarDataUrl = dataUrl || '';
     }
 
     function applyStoredAccountAvatar() {
@@ -1731,21 +1775,27 @@ async function initEditor() {
         accountDisplayNameField.classList.toggle('hidden', !session);
     }
 
-    accountDisplayName?.addEventListener('input', async () => {
+    let nicknameSaveTimer = null;
+
+    accountDisplayName?.addEventListener('input', () => {
         const value = (accountDisplayName.value || '').trim();
         saveStoredAccountNickname(value);
 
         if (!supabaseClient || !currentAccountSession) return;
 
-        try {
-            await supabaseClient.auth.updateUser({
-                data: {
-                    nickname: value || null
-                }
-            });
-        } catch (error) {
-            console.warn('Impossible de sauvegarder le pseudo dans le compte Supabase', error);
-        }
+        // Une seule requête une fois la saisie terminée (et non une par lettre tapée).
+        clearTimeout(nicknameSaveTimer);
+        nicknameSaveTimer = setTimeout(async () => {
+            try {
+                await supabaseClient.auth.updateUser({
+                    data: {
+                        nickname: value || null
+                    }
+                });
+            } catch (error) {
+                console.warn('Impossible de sauvegarder le pseudo dans le compte Supabase', error);
+            }
+        }, 800);
     });
 
     let pendingAvatarDataUrl = '';
@@ -1856,7 +1906,18 @@ async function initEditor() {
                         size
                     );
 
-                    resolve(canvas.toDataURL('image/jpeg', 0.92));
+                    // Photo de profil : 256 px suffisent et la gardent légère (≈ 15 Ko).
+                    const avatarSize = 256;
+                    const smallCanvas = document.createElement('canvas');
+                    smallCanvas.width = avatarSize;
+                    smallCanvas.height = avatarSize;
+                    const smallContext = smallCanvas.getContext('2d');
+                    if (!smallContext) {
+                        resolve(canvas.toDataURL('image/jpeg', 0.8));
+                        return;
+                    }
+                    smallContext.drawImage(canvas, 0, 0, avatarSize, avatarSize);
+                    resolve(smallCanvas.toDataURL('image/jpeg', 0.85));
                 } catch (error) {
                     reject(error);
                 }
@@ -1972,6 +2033,10 @@ async function initEditor() {
     let appliedAccountUserId;
 
     async function loadAccountData() {
+        if (currentAccountSession) {
+            await restoreStoredAccountAvatarFromSupabase(currentAccountSession);
+        }
+
         try {
             await _cardsReload();
         } catch (error) {
@@ -1994,11 +2059,47 @@ async function initEditor() {
         }
     }
 
+    // Vérifie que le jeton de connexion reste utilisable. S'il est démesuré (ancienne photo de profil
+    // stockée dans les métadonnées du compte), on tente d'en obtenir un nouveau ; sinon la session est inutilisable.
+    let lastOversizedTokenAlertAt = 0;
+
+    async function ensureUsableSession(session) {
+        if ((session?.access_token || '').length <= MAX_ACCESS_TOKEN_LENGTH) return session;
+
+        try {
+            const { data } = await supabaseClient.auth.refreshSession();
+            if (data?.session && (data.session.access_token || '').length <= MAX_ACCESS_TOKEN_LENGTH) {
+                return data.session;
+            }
+        } catch (error) {
+            console.warn('Renouvellement du jeton impossible', error);
+        }
+        return null;
+    }
+
     async function applyAccountSession(session) {
-        const userId = session?.user?.id || null;
+        let userId = session?.user?.id || null;
 
         if (userId === appliedAccountUserId) return;
         appliedAccountUserId = userId;
+
+        if (userId) {
+            const usableSession = await ensureUsableSession(session);
+            if (!usableSession) {
+                appliedAccountUserId = null;
+                userId = null;
+                // Le renouvellement du jeton déclenche un second évènement : un seul message suffit.
+                if (Date.now() - lastOversizedTokenAlertAt > 10000) {
+                    lastOversizedTokenAlertAt = Date.now();
+                    window.alert(
+                        'Votre compte contient une photo de profil trop volumineuse, enregistrée par une ancienne version de l’application. ' +
+                        'Elle empêche toute communication avec le serveur.\n\n' +
+                        'Exécutez le script supabase/fix-oversized-avatar.sql dans Supabase (SQL Editor), puis reconnectez-vous.'
+                    );
+                }
+                await signOutLocally();
+            }
+        }
 
         if (!userId) {
             await clearAccountBoundLocalContent();
@@ -2084,15 +2185,6 @@ async function initEditor() {
             accountAvatarField.classList.toggle('hidden', !session);
         }
 
-        if (session) {
-            const storedAvatar = getStoredAccountAvatar();
-            const accountAvatar = session?.user?.user_metadata?.avatar || '';
-            if (!storedAvatar && accountAvatar) {
-                saveStoredAccountAvatar(accountAvatar);
-            }
-            await restoreStoredAccountAvatarFromSupabase(session);
-        }
-
         applyStoredAccountAvatar();
 
         const isSignedIn = Boolean(session);
@@ -2124,6 +2216,14 @@ async function initEditor() {
         clearTimeout(autoSaveTimer);
         pendingAvatarDataUrl = '';
         saveStoredAccountAvatar('');
+        saveStoredAccountNickname('');
+        try {
+            // Anciennes versions : pseudo et photo étaient copiés dans le navigateur.
+            localStorage.removeItem('note.account.avatar');
+            localStorage.removeItem('note.account.displayName');
+        } catch (error) {
+            console.warn('Nettoyage des anciennes données de profil impossible', error);
+        }
         applyStoredAccountAvatar();
         _setCloudUser(null);
         currentAccountSession = null;

@@ -164,11 +164,13 @@ async function loadTracksFromAccount() {
         .from('user_media')
         .select('*')
         .eq('user_id', account.userId)
+        .neq('type', 'avatar')
         .order('sortOrder', { ascending: true });
 
     if (result.error) throw result.error;
 
     tracks = (result.data || [])
+        .filter(function(row) { return row.type !== 'avatar'; })
         .map(function(row) {
             var payload = row.payload || {};
             return {
