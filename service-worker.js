@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scribouillart-editor-v9';
+const CACHE_NAME = 'note-pwa-v10';
 
 const APP_SHELL = [
   './',
@@ -9,7 +9,17 @@ const APP_SHELL = [
   './pwa.js',
   './service-worker.js',
   './manifest.webmanifest',
-  './assets/icons/text.png'
+  './assets/icons/note-192.png',
+  './assets/icons/note-512.png',
+  './assets/icons/logonote.png',
+  './assets/icons/profil.png',
+  './assets/icons/crayon.png',
+  './assets/icons/disquette.png',
+  './assets/icons/accessibilite.png',
+  './assets/icons/disquevinyle.png',
+  './assets/icons/dyslexie.png',
+  './assets/icons/dyslexiebis.png',
+  './assets/icons/recadre.png'
 ];
 
 self.addEventListener('install', (event) => {

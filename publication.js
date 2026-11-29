@@ -5,6 +5,13 @@ const _DB_VERSION = 1;
 const _DB_STORE = 'articles';
 let _db = null;
 
+// Backend sécurisé (service role) requis pour les opérations admin comme la suppression de compte.
+const BACKEND_API_BASE_URL = 'https://note-backend-ateu.onrender.com';
+
+// Permet d'utiliser l'application sans compte, une fois ce choix fait il n'est plus redemandé.
+const GUEST_MODE_STORAGE_KEY = 'textplaystore_guest_mode';
+
+
 function _openDB() {
     return new Promise((resolve, reject) => {
         if (_db) { resolve(_db); return; }
@@ -113,25 +120,50 @@ async function initEditor() {
     const imageBtn = document.getElementById('imageBtn');
     const sourceBtn = document.getElementById('sourceBtn');
     const organizeToolbarBtn = document.getElementById('organizeToolbarBtn');
-    const saveBtn = document.getElementById('saveBtn');
+    const toolbarSaveBtn = document.getElementById('toolbarSaveBtn');
+    const toolbarEditorBtn = document.getElementById('toolbarEditorBtn');
     const saveAsBtn = document.getElementById('saveAsBtn');
     const addBtn = document.getElementById('addBtn');
     const loadBtn = document.getElementById('loadBtn');
-    const newArticleBtn = document.getElementById('newArticleBtn');
     const articlesList = document.getElementById('articlesList');
-    const darkModeToggle = document.getElementById('darkModeToggle');
+    const bottomTabs = document.querySelectorAll('.bottom-tab');
     const formatSelect = document.getElementById('formatSelect');
+    const globalSearchInput = document.getElementById('globalSearchInput');
+    const searchResultsList = document.getElementById('searchResultsList');
+    const cardsScreenList = document.getElementById('cardsScreenList');
     const textColor = document.getElementById('textColor');
     const bgColor = document.getElementById('bgColor');
-        const textColorBtn = document.getElementById('textColorBtn');
-        const bgColorBtn = document.getElementById('bgColorBtn');
+    const themeToggleBtn = document.getElementById('themeToggleBtn');
+    const dyslexiaToggleBtn = document.getElementById('dyslexiaToggleBtn');
     const youtubeToggle = document.getElementById('youtubeToggle');
+
+    const settingsState = {
+        spellcheck: true,
+        lineNumbers: false,
+        wrap: true,
+        autoSave: true,
+        defaultFormat: '.txt',
+        theme: 'dark',
+        language: 'fr',
+        dyslexia: localStorage.getItem('textplaystore_dyslexia_mode') === 'true',
+        fontSize: '14px',
+        fontFamily: 'System Sans-Serif',
+        updateLabels: {
+            theme: 'Sombre',
+            fontSize: 'Moyenne (14px)',
+            fontFamily: 'System Sans-Serif',
+            defaultFormat: '.txt'
+        }
+    };
+
+    let translations = { fr: {}, en: {} };
 
     let currentArticleId = null;
     let isSourceMode = false;
     let hasUnsavedChanges = false;
     let draggedArticleId = null;
-        let savedEditorSelection = null;
+    let isAddButtonLocked = false;
+    let savedEditorSelection = null;
 
     // Charger le contenu sauvegardé au démarrage
     loadFromLocalStorage();
@@ -140,17 +172,15 @@ async function initEditor() {
     await _openDB();
     await _migrateFromLocalStorage();
 
-    // Afficher la liste des articles
-    await refreshArticlesList();
-
-    // Charger la préférence du mode nuit
-    loadDarkModePreference();
+    if (articlesList) {
+        await refreshArticlesList();
+    }
 
     function getToolbarOrder() {
         const toolbar = document.querySelector('.editor-toolbar');
         if (!toolbar) return [];
 
-        return Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn)'))
+        return Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn):not(#toolbarSaveBtn):not(#toolbarEditorBtn)'))
             .map(btn => btn.id || btn.dataset.command)
             .filter(Boolean);
     }
@@ -166,7 +196,7 @@ async function initEditor() {
         const savedOrder = JSON.parse(localStorage.getItem('textToolbarOrder') || '[]');
         if (!Array.isArray(savedOrder) || savedOrder.length === 0) return;
 
-        const draggableButtons = Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn)'));
+        const draggableButtons = Array.from(toolbar.querySelectorAll('.toolbar-btn:not(#organizeToolbarBtn):not(#toolbarSaveBtn):not(#toolbarEditorBtn)'));
         const keyMap = new Map(draggableButtons.map(btn => [(btn.id || btn.dataset.command), btn]));
 
         const orderedButtons = [];
@@ -186,7 +216,7 @@ async function initEditor() {
         const orderedNodes = [];
         let buttonIndex = 0;
         Array.from(toolbar.children).forEach(child => {
-            if (child.classList && child.classList.contains('toolbar-btn') && child.id !== 'organizeToolbarBtn') {
+            if (child.classList && child.classList.contains('toolbar-btn') && child.id !== 'organizeToolbarBtn' && child.id !== 'toolbarSaveBtn') {
                 orderedNodes.push(orderedButtons[buttonIndex]);
                 buttonIndex += 1;
             } else {
@@ -202,7 +232,7 @@ async function initEditor() {
     }
 
     function setToolbarOrganizeMode(enabled) {
-        const draggableButtons = document.querySelectorAll('.editor-toolbar .toolbar-btn:not(#organizeToolbarBtn)');
+        const draggableButtons = document.querySelectorAll('.editor-toolbar .toolbar-btn:not(#organizeToolbarBtn):not(#toolbarSaveBtn):not(#toolbarEditorBtn)');
         draggableButtons.forEach(btn => {
             btn.draggable = enabled;
             btn.classList.toggle('toolbar-reorderable', enabled);
@@ -221,6 +251,156 @@ async function initEditor() {
         });
 
         organizeToolbarBtn.setAttribute('aria-pressed', 'false');
+    }
+
+    if (toolbarSaveBtn) {
+        toolbarSaveBtn.addEventListener('click', async () => {
+            const subject = articleSubject.value.trim();
+            if (!subject) {
+                alert(t('saveCardTitle', 'Please enter a title before saving the card.'));
+                articleSubject.focus();
+                return;
+            }
+
+            await saveArticleToList(subject, editor.innerHTML, { forceNew: !currentArticleId });
+            hasUnsavedChanges = false;
+            markAsSaved();
+            showStatus(`✓ ${t('cardSaved', 'Card saved')}`, 'success');
+
+            // Pousse aussi la carte vers le compte Supabase si l'utilisateur est connecté.
+            await syncUserCardsToAccountIfLoggedIn();
+        });
+    }
+
+    if (toolbarEditorBtn) {
+        toolbarEditorBtn.addEventListener('click', async () => {
+            if (hasUnsavedChanges && !confirm(t('createNewCard', 'Create a new card? Unsaved changes will be lost.'))) {
+                return;
+            }
+
+            currentArticleId = null;
+            articleSubject.value = '';
+            editor.innerHTML = '';
+            updateWordCounter();
+            hasUnsavedChanges = false;
+            markAsSaved();
+            editor.focus();
+            await refreshArticlesList();
+            showStatus(`✓ ${t('newCardReady', 'New card ready')}`, 'success');
+        });
+    }
+
+    const toolbar = document.querySelector('.editor-toolbar');
+    const editorWrapper = document.querySelector('.editor-wrapper');
+    const bottomNav = document.querySelector('.bottom-nav');
+
+    function dockToolbarToBottomNav(isCollapsed) {
+        if (!toolbar || !editorWrapper || !bottomNav) return;
+
+        if (isCollapsed) {
+            if (toolbar.parentElement !== bottomNav) {
+                bottomNav.appendChild(toolbar);
+            }
+            return;
+        }
+
+        if (toolbar.parentElement !== editorWrapper) {
+            const editorArea = editorWrapper.querySelector('.editor-area');
+            if (editorArea && editorArea.nextSibling) {
+                editorWrapper.insertBefore(toolbar, editorArea.nextSibling);
+            } else {
+                editorWrapper.appendChild(toolbar);
+            }
+        }
+    }
+
+    if (toolbar) {
+        let dragState = null;
+
+        const isScrollbarInteraction = (event) => {
+            const rect = toolbar.getBoundingClientRect();
+            const nearBottomEdge = toolbar.scrollWidth > toolbar.clientWidth && event.clientY >= rect.bottom - 14;
+            const nearRightEdge = toolbar.scrollHeight > toolbar.clientHeight && event.clientX >= rect.right - 14;
+            return nearBottomEdge || nearRightEdge;
+        };
+
+        toolbar.addEventListener('pointerdown', (event) => {
+            if (isScrollbarInteraction(event)) {
+                return;
+            }
+
+            if (event.target.closest('.toolbar-btn, .toolbar-select, input, button, select')) {
+                return;
+            }
+
+            if (toolbar.classList.contains('is-dragging')) {
+                return;
+            }
+
+            const editorWrapper = toolbar.closest('.editor-wrapper');
+            if (!editorWrapper) return;
+
+            const rect = toolbar.getBoundingClientRect();
+            const wrapperRect = editorWrapper.getBoundingClientRect();
+
+            dragState = {
+                offsetX: event.clientX - rect.left,
+                offsetY: event.clientY - rect.top,
+                wrapperRect,
+                originLeft: rect.left - wrapperRect.left,
+                originTop: rect.top - wrapperRect.top
+            };
+
+            toolbar.setPointerCapture?.(event.pointerId);
+            toolbar.classList.add('is-dragging');
+            toolbar.style.position = 'absolute';
+            toolbar.style.left = `${dragState.originLeft}px`;
+            toolbar.style.top = `${dragState.originTop}px`;
+            toolbar.style.width = `${rect.width}px`;
+        });
+
+        toolbar.addEventListener('pointermove', (event) => {
+            if (!dragState || !toolbar.classList.contains('is-dragging')) {
+                return;
+            }
+
+            const editorWrapper = toolbar.closest('.editor-wrapper');
+            if (!editorWrapper) return;
+
+            const wrapperRect = editorWrapper.getBoundingClientRect();
+            const clampedLeft = Math.min(
+                Math.max(event.clientX - wrapperRect.left - dragState.offsetX, 0),
+                wrapperRect.width - toolbar.offsetWidth
+            );
+            const clampedTop = Math.min(
+                Math.max(event.clientY - wrapperRect.top - dragState.offsetY, 0),
+                wrapperRect.height - toolbar.offsetHeight
+            );
+
+            toolbar.style.left = `${clampedLeft}px`;
+            toolbar.style.top = `${clampedTop}px`;
+        });
+
+        toolbar.addEventListener('pointerup', () => {
+            if (!dragState) return;
+            toolbar.classList.remove('is-dragging');
+            toolbar.style.position = '';
+            toolbar.style.left = '';
+            toolbar.style.top = '';
+            toolbar.style.width = '';
+            dragState = null;
+        });
+
+        toolbar.addEventListener('pointerleave', () => {
+            if (dragState && toolbar.classList.contains('is-dragging')) {
+                toolbar.classList.remove('is-dragging');
+                toolbar.style.position = '';
+                toolbar.style.left = '';
+                toolbar.style.top = '';
+                toolbar.style.width = '';
+                dragState = null;
+            }
+        });
     }
 
     const toolbarReorderableButtons = document.querySelectorAll('.editor-toolbar .toolbar-btn:not(#organizeToolbarBtn)');
@@ -378,23 +558,17 @@ async function initEditor() {
             }
         }
 
-    // Compteur de mots et de signes
-    function updateWordCounter() {
-        const text = editor.innerText || '';
-        const trimmed = text.trim();
-        const words = trimmed === '' ? 0 : trimmed.split(/\s+/).length;
-        const chars = trimmed.replace(/\s/g, '').length;
-        document.getElementById('statWords').textContent =
-            words.toLocaleString('fr-FR') + (words <= 1 ? '\u00a0mot' : '\u00a0mots');
-        document.getElementById('statChars').textContent =
-            chars.toLocaleString('fr-FR') + (chars <= 1 ? '\u00a0signe' : '\u00a0signes');
-    }
-    updateWordCounter();
-
-    // Détecter les modifications
     editor.addEventListener('input', () => {
         hasUnsavedChanges = true;
         markAsModified();
+        updateWordCounter();
+    });
+
+    editor.addEventListener('keyup', () => {
+        updateWordCounter();
+    });
+
+    editor.addEventListener('focus', () => {
         updateWordCounter();
     });
 
@@ -404,9 +578,2018 @@ async function initEditor() {
     });
 
     // Bouton Mode Nuit
-    darkModeToggle.addEventListener('click', () => {
-        toggleDarkMode();
+    const appScreens = {
+        editor: document.getElementById('screen-editor'),
+        search: document.getElementById('screen-search'),
+        theme: document.getElementById('screen-theme'),
+        language: document.getElementById('screen-language'),
+        account: document.getElementById('screen-account'),
+        licenses: document.getElementById('screen-licenses'),
+        updates: document.getElementById('screen-updates'),
+        cards: document.getElementById('screen-cards'),
+        music: document.getElementById('screen-music')
+    };
+
+    const settingsOverlay = document.getElementById('settingsOverlay');
+    const settingsCloseBtn = document.getElementById('settingsCloseBtn');
+    const settingsBtn = document.querySelector('.settings-btn');
+    const settingsContent = document.querySelector('.settings-content');
+    const accountBackBtn = document.getElementById('accountBackBtn');
+    const languageBackBtn = document.getElementById('languageBackBtn');
+    const licensesBackBtn = document.getElementById('licensesBackBtn');
+    const updatesBackBtn = document.getElementById('updatesBackBtn');
+
+    translations = {
+        fr: {
+            settingsTitle: 'Paramètres',
+            settingsClose: 'Fermer les paramètres',
+            settingsButton: 'Paramètres',
+            appTitle: 'Note',
+            tagline: 'Éditez vos idées',
+            appearance: 'APPARENCE',
+            theme: 'Thème',
+            themeHint: 'Choisir l\'apparence visuelle',
+            themeDark: 'Sombre',
+            themeLight: 'Clair',
+            language: 'Langue',
+            dyslexia: 'Dyslexie',
+            dyslexiaHint: 'Activer le mode de lecture adapté',
+            editorSection: 'ÉDITEUR',
+            spellcheck: 'Correcteur orthographique',
+            spellcheckHint: 'Surlignez les fautes de frappe',
+            saveSection: 'SAUVEGARDE',
+            autosave: 'Sauvegarde automatique',
+            autosaveHint: 'Enregistrer à chaque modification',
+            accountSection: 'COMPTE',
+            myAccount: 'Mon compte',
+            aboutSection: 'À PROPOS',
+            licenses: 'Licences',
+            updates: 'Mises à jour',
+            import: 'Importer',
+            export: 'Exporter',
+            addTitle: 'Ajouter un titre',
+            backToSettings: 'Retour aux paramètres',
+            accountScreenTitle: 'Compte',
+            createAccount: 'Créer un compte',
+            signIn: 'Se connecter',
+            notConnected: 'Vous n’êtes pas connecté.',
+            accountMode: 'Mode de compte',
+            name: 'Nom',
+            email: 'Email',
+            password: 'Mot de passe',
+            confirmPassword: 'Confirmer le mot de passe',
+            signUp: 'S\'inscrire',
+            login: 'Se connecter',
+            or: 'ou',
+            continueGuest: 'Continuer en invité',
+            signOut: 'Se déconnecter',
+            deleteAccount: 'Supprimer mon compte',
+            licensesTitle: 'Licences',
+            version: 'Version',
+            versionInstalled: 'Version installée',
+            appUpToDate: 'Votre application est à jour.',
+            versionCheck: 'Vérification automatique de la version disponible pour l’application.',
+            lastKnownVersion: 'Dernière version connue',
+            status: 'État actuel',
+            today: 'À jour',
+            connectedAs: 'Connecté :',
+            languageScreenTitle: 'Langue',
+            navigationInput: 'Saisie',
+            navigationCards: 'Cartes',
+            navigationSearch: 'Recherche',
+            navigationAccessibility: 'Accessibilité',
+            navigationPlayer: 'Lecteur',
+            cards: 'Cartes',
+            search: 'Recherche',
+            searchInMyTexts: 'Rechercher dans mes textes',
+            searchQuick: 'Recherche rapide...',
+            searchInText: 'Recherche dans le texte',
+            accessibility: 'Accessibilité',
+            player: 'Lecteur',
+            inputText: 'Saisie',
+            noResults: 'Aucun résultat',
+            noCards: 'Aucune carte enregistrée',
+            untitled: 'Sans titre',
+            saveCardTitle: 'Veuillez saisir un titre avant d\'enregistrer la carte.',
+            searchResultsFor: 'Recherche :',
+            noSearchResultsFor: 'Aucun résultat pour :',
+            showToolbar: 'Afficher la barre d’outils',
+            hideToolbar: 'Masquer la barre d’outils',
+            enterLinkUrl: 'Entrez l’URL du lien :',
+            linkText: 'Texte du lien :',
+            subjectRequired: 'Veuillez saisir un objet avant d\'ajouter l\'article.',
+            unsavedChangesLeave: 'Vous avez des modifications non enregistrées. Voulez-vous vraiment quitter ?',
+            wordsLabel: 'mot',
+            wordsPluralLabel: 'mots',
+            charsLabel: 'signe',
+            charsPluralLabel: 'signes',
+            toggleDarkMode: 'Basculer vers le mode sombre',
+            toggleLightMode: 'Basculer vers le mode clair',
+            enableDyslexiaMode: 'Activer le mode dyslexie',
+            disableDyslexiaMode: 'Désactiver le mode dyslexie',
+            toolbarParagraph: 'Paragraphe',
+            toolbarParagraphStyle: 'Style de paragraphe',
+            toolbarFontFamily: 'Police',
+            toolbarFontSize: 'Taille de police',
+            defaultFontOption: 'Police par défaut',
+            toolbarBold: 'Gras (Ctrl+B)',
+            toolbarItalic: 'Italique (Ctrl+I)',
+            toolbarUnderline: 'Souligné (Ctrl+U)',
+            toolbarStrike: 'Barré',
+            toolbarTextColor: 'Couleur du texte',
+            toolbarHighlightColor: 'Couleur de surbrillance',
+            toolbarAlignLeft: 'Aligner à gauche (Ctrl+L)',
+            toolbarAlignCenter: 'Centrer (Ctrl+E)',
+            toolbarAlignRight: 'Aligner à droite (Ctrl+R)',
+            toolbarJustify: 'Justifier (Ctrl+J)',
+            toolbarBulletedList: 'Liste à puces',
+            toolbarOrderedList: 'Liste numérotée',
+            toolbarOutdent: 'Réduire le retrait',
+            toolbarIndent: 'Augmenter le retrait',
+            toolbarInsertLink: 'Insérer un lien (Ctrl+K)',
+            toolbarRemoveLink: 'Supprimer le lien',
+            toolbarInsertImage: 'Insérer une image',
+            toolbarUndo: 'Annuler (Ctrl+Z)',
+            toolbarRedo: 'Rétablir (Ctrl+Y)',
+            toolbarClearFormat: 'Effacer le style',
+            toolbarSourceCode: 'Code source HTML',
+            toolbarSearch: 'Rechercher',
+            toolbarHide: 'Masquer la barre d’outils',
+            toolbarShow: 'Afficher la barre d’outils',
+            toolbarOrganize: 'Organiser les boutons de la barre d’outils',
+            toolbarSave: 'Enregistrer',
+            toolbarNew: 'Nouveau',
+            exportFormatTitle: 'Choisir le format d\'export',
+            exportTo: 'Enregistrer en :',
+            fileDownloadSuccess: 'Fichier "{filename}" enregistré avec succès !',
+            fileDownloadCancelled: 'Sauvegarde annulée',
+            fileDownloadError: 'Erreur : {message}',
+            fileDownloadedToDownloads: 'Fichier téléchargé dans Téléchargements',
+            exportWordUnavailable: 'Export Word indisponible hors connexion.',
+            createNewArticlePrompt: 'Voulez-vous créer un nouvel article ? Les modifications non enregistrées seront perdues.',
+            articleSavedStatus: 'Nouvel article créé !',
+            searchStatusPrefix: 'Recherche :',
+            createNewCard: 'Créer une nouvelle carte ? Les modifications non enregistrées seront perdues.',
+            cardSaved: 'Carte enregistrée',
+            newCardReady: 'Nouvelle carte prête',
+            chooseColor: 'Choisir la couleur',
+            removeColor: 'Retirer la couleur',
+            deleteCardConfirmation: 'Supprimer cette carte ?',
+            deleteArticleConfirmation: 'Êtes-vous sûr de vouloir supprimer cet article ?',
+            articleSaved: 'Article sauvegardé',
+            articleDeleted: 'Article supprimé',
+            createArticle: 'Voulez-vous créer un nouvel article ? Les modifications non enregistrées seront perdues.',
+            loadArticleConfirmation: 'Charger cet article ? Les modifications non enregistrées seront perdues.',
+            invalidateWordFile: 'Impossible de lire ce fichier Word (.docx).',
+            wordFileReadError: 'Impossible de lire ce fichier Word (.docx).',
+            odtImportUnavailable: 'Import OpenOffice/LibreOffice (.odt) indisponible : la librairie JSZip n\'est pas chargée.\nVérifiez que vous êtes connecté à Internet.',
+            wordLibMissing: 'Import OpenOffice/LibreOffice (.odt) indisponible : la librairie JSZip n\'est pas chargée.\nVérifiez que vous êtes connecté à Internet.',
+            odtReadError: 'Impossible de lire ce fichier .odt. Essayez de l\'enregistrer en .docx ou .txt.',
+            selectAudio: 'Choisir une musique sur le téléphone',
+            previousTrack: 'Piste précédente',
+            nextTrack: 'Piste suivante',
+            playPause: 'Lecture / Pause',
+            volume: 'Volume',
+            addYoutubeTrack: 'Ajouter une piste YouTube',
+            openAudioFile: 'Ouvrir un fichier audio du téléphone',
+            manageTracks: 'Gérer les pistes',
+            minimizeMaximize: 'Réduire/Agrandir',
+            noSavedArticles: 'Aucun article sauvegardé',
+            createNewArticle: 'Créer un nouvel article ?',
+            articleLoaded: 'Article chargé',
+            searchPlaceholder: 'Rechercher',
+            deleteAccountConfirm: 'Supprimer votre compte est définitif. Voulez-vous vraiment continuer ?',
+            deleteAccountLoginRequired: 'Vous devez être connecté pour supprimer votre compte.',
+            deleteAccountSuccess: 'Votre compte a bien été supprimé.',
+            deleteAccountTimeout: 'Le serveur de suppression de compte ne répond pas. Réessayez dans quelques instants.',
+            signOutSuccess: 'Déconnexion réussie.',
+            signOutError: 'Erreur lors de la déconnexion.',
+            signupSuccess: 'Compte créé avec succès. Vérifie ton email pour confirmer l’inscription.',
+            loginSuccess: 'Connexion réussie.',
+            loginError: 'Erreur lors de la connexion.',
+            signupError: 'Erreur lors de l’inscription.',
+            emailPasswordRequired: 'L’email et le mot de passe sont requis.',
+            deleteAccountError: 'Erreur lors de la suppression du compte.',
+            supabaseNotReady: 'Supabase n’est pas initialisé.',
+            accountSyncRequired: 'Vous devez être connecté pour synchroniser vos cartes.',
+            accountSyncSuccess: 'Vos cartes ont bien été enregistrées sur votre compte.',
+            accountSyncError: 'Erreur lors de la synchronisation des cartes.'
+        },
+        en: {
+            settingsTitle: 'Settings',
+            settingsClose: 'Close settings',
+            settingsButton: 'Settings',
+            appTitle: 'Note',
+            tagline: 'Write your ideas',
+            appearance: 'APPEARANCE',
+            theme: 'Theme',
+            themeHint: 'Choose the visual style',
+            themeDark: 'Dark',
+            themeLight: 'Light',
+            language: 'Language',
+            dyslexia: 'Dyslexia',
+            dyslexiaHint: 'Enable the adapted reading mode',
+            editorSection: 'EDITOR',
+            spellcheck: 'Spell check',
+            spellcheckHint: 'Highlight typos',
+            saveSection: 'SAVE',
+            autosave: 'Auto-save',
+            autosaveHint: 'Save on every change',
+            accountSection: 'ACCOUNT',
+            myAccount: 'My account',
+            aboutSection: 'ABOUT',
+            licenses: 'Licenses',
+            updates: 'Updates',
+            import: 'Import',
+            export: 'Export',
+            addTitle: 'Add a title',
+            backToSettings: 'Back to settings',
+            accountScreenTitle: 'Account',
+            createAccount: 'Create account',
+            signIn: 'Sign in',
+            notConnected: 'You are not connected.',
+            accountMode: 'Account mode',
+            name: 'Name',
+            email: 'Email',
+            password: 'Password',
+            confirmPassword: 'Confirm password',
+            signUp: 'Sign up',
+            login: 'Log in',
+            or: 'or',
+            continueGuest: 'Continue as guest',
+            signOut: 'Sign out',
+            deleteAccount: 'Delete my account',
+            licensesTitle: 'Licenses',
+            version: 'Version',
+            versionInstalled: 'Installed version',
+            appUpToDate: 'Your application is up to date.',
+            versionCheck: 'Automatic check for the latest available app version.',
+            lastKnownVersion: 'Last known version',
+            status: 'Current status',
+            today: 'Up to date',
+            connectedAs: 'Connected:',
+            languageScreenTitle: 'Language',
+            navigationInput: 'Input',
+            navigationCards: 'Cards',
+            navigationSearch: 'Search',
+            navigationAccessibility: 'Accessibility',
+            navigationPlayer: 'Player',
+            cards: 'Cards',
+            search: 'Search',
+            searchInMyTexts: 'Search in my texts',
+            searchQuick: 'Quick search...',
+            searchInText: 'Search in text',
+            accessibility: 'Accessibility',
+            player: 'Player',
+            inputText: 'Input',
+            noResults: 'No results',
+            noCards: 'No saved cards',
+            untitled: 'Untitled',
+            saveCardTitle: 'Please enter a title before saving the card.',
+            searchResultsFor: 'Search:',
+            noSearchResultsFor: 'No results for:',
+            showToolbar: 'Show toolbar',
+            hideToolbar: 'Hide toolbar',
+            enterLinkUrl: 'Enter the link URL:',
+            linkText: 'Link text:',
+            subjectRequired: 'Please enter a subject before adding the article.',
+            unsavedChangesLeave: 'You have unsaved changes. Do you really want to leave?',
+            wordsLabel: 'word',
+            wordsPluralLabel: 'words',
+            charsLabel: 'character',
+            charsPluralLabel: 'characters',
+            toggleDarkMode: 'Switch to dark mode',
+            toggleLightMode: 'Switch to light mode',
+            enableDyslexiaMode: 'Enable dyslexia mode',
+            disableDyslexiaMode: 'Disable dyslexia mode',
+            toolbarParagraph: 'Paragraph',
+            toolbarParagraphStyle: 'Paragraph style',
+            toolbarFontFamily: 'Font',
+            toolbarFontSize: 'Font size',
+            defaultFontOption: 'Default font',
+            toolbarBold: 'Bold (Ctrl+B)',
+            toolbarItalic: 'Italic (Ctrl+I)',
+            toolbarUnderline: 'Underline (Ctrl+U)',
+            toolbarStrike: 'Strikethrough',
+            toolbarTextColor: 'Text color',
+            toolbarHighlightColor: 'Highlight color',
+            toolbarAlignLeft: 'Align left (Ctrl+L)',
+            toolbarAlignCenter: 'Center (Ctrl+E)',
+            toolbarAlignRight: 'Align right (Ctrl+R)',
+            toolbarJustify: 'Justify (Ctrl+J)',
+            toolbarBulletedList: 'Bulleted list',
+            toolbarOrderedList: 'Numbered list',
+            toolbarOutdent: 'Decrease indent',
+            toolbarIndent: 'Increase indent',
+            toolbarInsertLink: 'Insert link (Ctrl+K)',
+            toolbarRemoveLink: 'Remove link',
+            toolbarInsertImage: 'Insert image',
+            toolbarUndo: 'Undo (Ctrl+Z)',
+            toolbarRedo: 'Redo (Ctrl+Y)',
+            toolbarClearFormat: 'Clear formatting',
+            toolbarSourceCode: 'HTML source code',
+            toolbarSearch: 'Search',
+            toolbarHide: 'Hide toolbar',
+            toolbarShow: 'Show toolbar',
+            toolbarOrganize: 'Organize toolbar buttons',
+            toolbarSave: 'Save',
+            toolbarNew: 'New',
+            exportFormatTitle: 'Choose the export format',
+            exportTo: 'Save as:',
+            fileDownloadSuccess: 'File "{filename}" saved successfully!',
+            fileDownloadCancelled: 'Save cancelled',
+            fileDownloadError: 'Error: {message}',
+            fileDownloadedToDownloads: 'File downloaded to Downloads',
+            exportWordUnavailable: 'Word export is unavailable offline.',
+            createNewArticlePrompt: 'Do you want to create a new article? Unsaved changes will be lost.',
+            articleSavedStatus: 'New article created!',
+            searchStatusPrefix: 'Search:',
+            createNewCard: 'Create a new card? Unsaved changes will be lost.',
+            cardSaved: 'Card saved',
+            newCardReady: 'New card ready',
+            chooseColor: 'Choose color',
+            removeColor: 'Remove color',
+            deleteCardConfirmation: 'Delete this card?',
+            deleteArticleConfirmation: 'Are you sure you want to delete this article?',
+            articleSaved: 'Article saved',
+            articleDeleted: 'Article deleted',
+            createArticle: 'Do you want to create a new article? Unsaved changes will be lost.',
+            loadArticleConfirmation: 'Load this article? Unsaved changes will be lost.',
+            invalidateWordFile: 'Unable to read this Word file (.docx).',
+            wordFileReadError: 'Unable to read this Word file (.docx).',
+            odtImportUnavailable: 'OpenOffice/LibreOffice (.odt) import is unavailable: the JSZip library is not loaded.\nCheck that you are connected to the internet.',
+            wordLibMissing: 'OpenOffice/LibreOffice import (.odt) is unavailable: the JSZip library is not loaded.\nCheck that you are connected to the internet.',
+            odtReadError: 'Unable to read this .odt file. Try saving it as .docx or .txt.',
+            selectAudio: 'Choose music from your phone',
+            previousTrack: 'Previous track',
+            nextTrack: 'Next track',
+            playPause: 'Play / Pause',
+            volume: 'Volume',
+            addYoutubeTrack: 'Add a YouTube track',
+            openAudioFile: 'Open an audio file on your phone',
+            manageTracks: 'Manage tracks',
+            minimizeMaximize: 'Minimize/Maximize',
+            noSavedArticles: 'No saved articles',
+            createNewArticle: 'Create a new article?',
+            articleLoaded: 'Article loaded',
+            searchPlaceholder: 'Search',
+            deleteAccountConfirm: 'Deleting your account is permanent. Do you really want to continue?',
+            deleteAccountLoginRequired: 'You must be logged in to delete your account.',
+            deleteAccountSuccess: 'Your account has been deleted successfully.',
+            deleteAccountTimeout: 'The account deletion server is not responding. Please try again in a few moments.',
+            signOutSuccess: 'Disconnection successful.',
+            signOutError: 'Error while disconnecting.',
+            signupSuccess: 'Account created successfully. Check your email to confirm the registration.',
+            loginSuccess: 'Login successful.',
+            loginError: 'Error while signing in.',
+            signupError: 'Error while signing up.',
+            emailPasswordRequired: 'Email and password are required.',
+            deleteAccountError: 'Error while deleting the account.',
+            supabaseNotReady: 'Supabase is not initialized.',
+            accountSyncRequired: 'You must be connected to sync your cards.',
+            accountSyncSuccess: 'Your cards have been saved to your account.',
+            accountSyncError: 'Error while syncing cards.'
+        }
+    };
+
+    // Charger la préférence du mode nuit
+    loadDarkModePreference();
+    updateWordCounter();
+
+    function t(key, fallback = key) {
+        const lang = getSettings().language === 'en' ? 'en' : 'fr';
+        return translations[lang]?.[key] || translations.fr?.[key] || fallback;
+    }
+
+    function applyInterfaceTranslations() {
+        const lang = getSettings().language === 'en' ? 'en' : 'fr';
+
+        document.querySelectorAll('[data-i18n]').forEach((element) => {
+            const key = element.dataset.i18n;
+            const value = translations[lang]?.[key] || translations.fr?.[key];
+            if (value) {
+                element.textContent = value;
+            }
+        });
+
+        document.querySelectorAll('[data-i18n-alt]').forEach((element) => {
+            const key = element.dataset.i18nAlt;
+            const value = translations[lang]?.[key] || translations.fr?.[key];
+            if (value) {
+                element.setAttribute('alt', value);
+            }
+        });
+
+        document.querySelectorAll('[data-i18n-placeholder]').forEach((element) => {
+            const key = element.dataset.i18nPlaceholder;
+            const value = translations[lang]?.[key] || translations.fr?.[key];
+            if (value) {
+                element.placeholder = value;
+            }
+        });
+
+        document.querySelectorAll('[data-i18n-aria]').forEach((element) => {
+            const key = element.dataset.i18nAria;
+            const value = translations[lang]?.[key] || translations.fr?.[key];
+            if (value) {
+                element.setAttribute('aria-label', value);
+            }
+        });
+
+        document.querySelectorAll('[data-i18n-title]').forEach((element) => {
+            const key = element.dataset.i18nTitle;
+            const value = translations[lang]?.[key] || translations.fr?.[key];
+            if (value) {
+                element.setAttribute('title', value);
+            }
+        });
+
+        document.querySelectorAll('.bottom-tab').forEach((button) => {
+            const route = button.dataset.route;
+            const keyMap = {
+                editor: 'navigationInput',
+                cards: 'navigationCards',
+                search: 'navigationSearch',
+                theme: 'navigationAccessibility',
+                music: 'navigationPlayer'
+            };
+            const key = keyMap[route];
+            const label = key ? (translations[lang]?.[key] || translations.fr?.[key]) : null;
+            const textNode = button.querySelector('span');
+            if (label && textNode) {
+                textNode.textContent = label;
+            }
+            if (label) {
+                button.setAttribute('aria-label', label);
+            }
+        });
+
+        document.querySelectorAll('.toolbar-btn').forEach((button) => {
+            const command = button.dataset.command;
+            const keyMap = {
+                bold: 'toolbarBold',
+                italic: 'toolbarItalic',
+                underline: 'toolbarUnderline',
+                strikeThrough: 'toolbarStrike',
+                justifyLeft: 'toolbarAlignLeft',
+                justifyCenter: 'toolbarAlignCenter',
+                justifyRight: 'toolbarAlignRight',
+                justifyFull: 'toolbarJustify',
+                insertUnorderedList: 'toolbarBulletedList',
+                insertOrderedList: 'toolbarOrderedList',
+                outdent: 'toolbarOutdent',
+                indent: 'toolbarIndent',
+                unlink: 'toolbarRemoveLink',
+                removeFormat: 'toolbarClearFormat',
+                undo: 'toolbarUndo',
+                redo: 'toolbarRedo'
+            };
+            const key = keyMap[command];
+            if (key) {
+                const value = translations[lang]?.[key] || translations.fr?.[key];
+                if (value) {
+                    button.setAttribute('title', value);
+                    button.setAttribute('aria-label', value);
+                }
+            }
+        });
+
+        const settingsButton = document.querySelector('.settings-btn');
+        if (settingsButton) {
+            settingsButton.setAttribute('aria-label', translations[lang]?.settingsButton || translations.fr.settingsButton);
+            settingsButton.setAttribute('title', translations[lang]?.settingsButton || translations.fr.settingsButton);
+        }
+
+        const themeToggleBtn = document.getElementById('themeToggleBtn');
+        if (themeToggleBtn) {
+            const value = translations[lang]?.toggleDarkMode || translations.fr.toggleDarkMode;
+            themeToggleBtn.setAttribute('title', value);
+        }
+
+        const dyslexiaToggleBtn = document.getElementById('dyslexiaToggleBtn');
+        if (dyslexiaToggleBtn) {
+            const enabled = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+            const value = enabled ? (translations[lang]?.disableDyslexiaMode || translations.fr.disableDyslexiaMode) : (translations[lang]?.enableDyslexiaMode || translations.fr.enableDyslexiaMode);
+            dyslexiaToggleBtn.setAttribute('title', value);
+            dyslexiaToggleBtn.setAttribute('aria-label', value);
+        }
+
+        const toolbarToggleBtn = document.getElementById('toolbarToggleBtn');
+        if (toolbarToggleBtn) {
+            const isCollapsed = toolbarToggleBtn.closest('.toolbar')?.classList.contains('collapsed');
+            const value = isCollapsed ? (translations[lang]?.toolbarShow || translations.fr.toolbarShow) : (translations[lang]?.toolbarHide || translations.fr.toolbarHide);
+            toolbarToggleBtn.setAttribute('title', value);
+            toolbarToggleBtn.setAttribute('aria-label', value);
+        }
+    }
+
+    function getSettings() {
+        try {
+            const saved = JSON.parse(localStorage.getItem('textplaystore_settings') || '{}');
+            const dyslexiaMode = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+            return {
+                ...settingsState,
+                ...saved,
+                dyslexia: saved.dyslexia !== undefined ? !!saved.dyslexia : dyslexiaMode
+            };
+        } catch (error) {
+            return { ...settingsState, dyslexia: localStorage.getItem('textplaystore_dyslexia_mode') === 'true' };
+        }
+    }
+
+    function saveSettings(nextState) {
+        const merged = { ...getSettings(), ...nextState };
+        if (Object.prototype.hasOwnProperty.call(nextState, 'dyslexia')) {
+            localStorage.setItem('textplaystore_dyslexia_mode', String(!!nextState.dyslexia));
+        }
+        localStorage.setItem('textplaystore_settings', JSON.stringify(merged));
+        return merged;
+    }
+
+    function syncThemeLabel() {
+        const themeBtn = document.querySelector('[data-setting="theme"]');
+        if (!themeBtn) return;
+        const isDarkMode = document.body.classList.contains('dark-mode');
+        const themeName = isDarkMode ? t('themeDark', 'Dark') : t('themeLight', 'Light');
+        themeBtn.innerHTML = `${themeName} <span>›</span>`;
+    }
+
+    function syncThemeControls() {
+        const isDarkMode = document.body.classList.contains('dark-mode');
+        const themeToggleBtn = document.getElementById('themeToggleBtn');
+        if (themeToggleBtn) {
+            themeToggleBtn.classList.toggle('is-dark', isDarkMode);
+        }
+        syncThemeLabel();
+    }
+
+    function syncFontSizeLabel() {
+        const fontSizeBtn = document.querySelector('[data-setting="font-size"]');
+        if (!fontSizeBtn) return;
+        const state = getSettings();
+        const value = state.fontSize || '14px';
+        const label = value === '12px' ? 'Petite (12px)' : value === '16px' ? 'Grande (16px)' : 'Moyenne (14px)';
+        fontSizeBtn.innerHTML = `${label} <span>›</span>`;
+    }
+
+    function syncFontFamilyLabel() {
+        const fontFamilyBtn = document.querySelector('[data-setting="font-family"]');
+        if (!fontFamilyBtn) return;
+        const state = getSettings();
+        const value = state.fontFamily || 'System Sans-Serif';
+        fontFamilyBtn.innerHTML = `${value} <span>›</span>`;
+    }
+
+    function syncDefaultFormatLabel() {
+        const formatBtn = document.querySelector('[data-setting="defaultFormat"]');
+        if (!formatBtn) return;
+        const state = getSettings();
+        formatBtn.innerHTML = `${state.defaultFormat || '.txt'} <span>›</span>`;
+    }
+
+    function syncLanguageLabel() {
+        const languageBtn = document.querySelector('[data-setting="language"]');
+        if (!languageBtn) return;
+        const state = getSettings();
+        const languageName = state.language === 'en' ? 'English' : 'Français';
+        languageBtn.innerHTML = `${languageName} <span>›</span>`;
+    }
+
+    function syncLanguageButtons() {
+        const selectedLanguage = getSettings().language || 'fr';
+        document.querySelectorAll('.language-option-btn').forEach((button) => {
+            const isSelected = (button.dataset.language || 'fr') === selectedLanguage;
+            button.classList.toggle('is-selected', isSelected);
+            button.setAttribute('aria-pressed', String(isSelected));
+        });
+    }
+
+    function compareVersions(currentVersion, latestVersion) {
+        const current = String(currentVersion || '0.0.0').split('.').map(Number);
+        const latest = String(latestVersion || '0.0.0').split('.').map(Number);
+        const length = Math.max(current.length, latest.length);
+
+        for (let i = 0; i < length; i += 1) {
+            const a = current[i] || 0;
+            const b = latest[i] || 0;
+            if (a < b) return -1;
+            if (a > b) return 1;
+        }
+
+        return 0;
+    }
+
+    function syncUpdateStatusLabel() {
+        const updateBtn = document.querySelector('[data-setting="updates"]');
+        if (!updateBtn) return;
+
+        updateBtn.innerHTML = `<span class="settings-label">${t('updates', 'Updates')}</span><span class="settings-arrow">›</span>`;
+    }
+
+    function checkForAppUpdate() {
+        const currentVersion = '1.0.0';
+        const latestKnownVersion = localStorage.getItem('textplaystore_latest_version') || currentVersion;
+        const status = compareVersions(currentVersion, latestKnownVersion) < 0 ? 'available' : 'up-to-date';
+
+        localStorage.setItem('textplaystore_update_status', status);
+        localStorage.setItem('textplaystore_latest_version', latestKnownVersion);
+        syncUpdateStatusLabel();
+        return status;
+    }
+
+    function applySettingsState() {
+        const state = getSettings();
+
+        document.querySelectorAll('.switch[data-setting]').forEach((button) => {
+            const name = button.dataset.setting;
+            const on = name === 'dyslexia' ? (localStorage.getItem('textplaystore_dyslexia_mode') === 'true' || !!state.dyslexia) : !!state[name];
+            button.classList.toggle('is-on', on);
+            button.setAttribute('aria-pressed', String(on));
+            button.setAttribute('aria-label', on ? `Désactiver ${button.dataset.setting}` : `Activer ${button.dataset.setting}`);
+        });
+
+        syncThemeLabel();
+        syncFontSizeLabel();
+        syncFontFamilyLabel();
+        syncDefaultFormatLabel();
+        syncLanguageLabel();
+        syncLanguageButtons();
+        syncUpdateStatusLabel();
+
+        document.documentElement.lang = state.language === 'en' ? 'en' : 'fr';
+        applyInterfaceTranslations();
+        document.body.classList.toggle('dark-mode', state.theme === 'dark');
+        document.body.classList.toggle('light-mode', state.theme === 'light');
+        document.body.classList.toggle('dyslexia-mode', localStorage.getItem('textplaystore_dyslexia_mode') === 'true' || !!state.dyslexia);
+        localStorage.setItem('scribouillart_dark_mode', String(state.theme === 'dark'));
+        syncThemeControls();
+
+        const editor = document.getElementById('editor');
+        if (editor) {
+            editor.style.whiteSpace = state.wrap ? 'normal' : 'pre-wrap';
+            editor.setAttribute('spellcheck', String(!!state.spellcheck));
+        }
+
+        if (state.lineNumbers) {
+            document.body.classList.add('show-line-numbers');
+        } else {
+            document.body.classList.remove('show-line-numbers');
+        }
+    }
+
+    function setSettingsOpen(isOpen) {
+        if (!settingsOverlay) return;
+        settingsOverlay.classList.toggle('hidden', !isOpen);
+        settingsOverlay.setAttribute('aria-hidden', String(!isOpen));
+        document.body.classList.toggle('settings-open', isOpen);
+
+        if (isOpen && settingsContent) {
+            requestAnimationFrame(() => {
+                settingsContent.scrollTop = 0;
+            });
+        }
+    }
+
+    function syncDyslexiaControls() {
+        const enabled = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+        const settingSwitch = document.querySelector('[data-setting="dyslexia"].switch');
+
+        if (settingSwitch) {
+            settingSwitch.classList.toggle('is-on', enabled);
+            settingSwitch.setAttribute('aria-pressed', String(enabled));
+            settingSwitch.setAttribute('aria-label', enabled ? 'Désactiver le mode dyslexie' : 'Activer le mode dyslexie');
+        }
+
+        if (dyslexiaToggleBtn) {
+            dyslexiaToggleBtn.setAttribute('aria-pressed', String(enabled));
+            dyslexiaToggleBtn.setAttribute('aria-label', enabled ? 'Désactiver le mode dyslexie' : 'Activer le mode dyslexie');
+        }
+    }
+
+    function bindSettingsControls() {
+        document.querySelectorAll('.switch[data-setting]').forEach((button) => {
+            button.onclick = (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const key = button.dataset.setting;
+                const state = getSettings();
+                if (key === 'dyslexia') {
+                    const nextValue = !(localStorage.getItem('textplaystore_dyslexia_mode') === 'true' || !!state.dyslexia);
+                    saveSettings({ dyslexia: nextValue });
+                    localStorage.setItem('textplaystore_dyslexia_mode', String(nextValue));
+                    applyDyslexiaMode();
+                    applySettingsState();
+                    return;
+                }
+                const nextValue = !state[key];
+                saveSettings({ [key]: nextValue });
+                applySettingsState();
+            };
+        });
+
+        document.querySelectorAll('[data-setting]').forEach((button) => {
+            if (button.classList.contains('switch')) return;
+
+            button.onclick = (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const key = button.dataset.setting;
+                const state = getSettings();
+
+                if (key === 'theme') {
+                    const nextTheme = state.theme === 'dark' ? 'light' : 'dark';
+                    saveSettings({ theme: nextTheme });
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'dyslexia') {
+                    const nextValue = !(localStorage.getItem('textplaystore_dyslexia_mode') === 'true' || !!state.dyslexia);
+                    saveSettings({ dyslexia: nextValue });
+                    applyDyslexiaMode();
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'font-size') {
+                    const sizes = ['12px', '14px', '16px'];
+                    const current = state.fontSize || '14px';
+                    const next = sizes[(sizes.indexOf(current) + 1) % sizes.length];
+                    saveSettings({ fontSize: next });
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'font-family') {
+                    const fonts = ['System Sans-Serif', 'Georgia', 'Courier New'];
+                    const current = state.fontFamily || 'System Sans-Serif';
+                    const next = fonts[(fonts.indexOf(current) + 1) % fonts.length];
+                    saveSettings({ fontFamily: next });
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'defaultFormat') {
+                    const formats = ['.txt', '.md', '.html'];
+                    const current = state.defaultFormat || '.txt';
+                    const next = formats[(formats.indexOf(current) + 1) % formats.length];
+                    saveSettings({ defaultFormat: next });
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'language') {
+                    const nextLanguage = state.language === 'fr' ? 'en' : 'fr';
+                    saveSettings({ language: nextLanguage });
+                    applySettingsState();
+                    return;
+                }
+
+                if (key === 'language') {
+                    setSettingsOpen(false);
+                    setRoute('language');
+                    return;
+                }
+
+                if (key === 'account') {
+                    setSettingsOpen(false);
+                    setRoute('account');
+                    return;
+                }
+
+                if (key === 'licenses') {
+                    setSettingsOpen(false);
+                    setRoute('licenses');
+                    return;
+                }
+
+                if (key === 'updates') {
+                    setSettingsOpen(false);
+                    setRoute('updates');
+                    return;
+                }
+
+                const labels = {
+                    shortcuts: 'Ctrl+B : gras • Ctrl+I : italique • Ctrl+K : lien'
+                };
+
+                if (labels[key]) {
+                    window.alert(labels[key]);
+                }
+            };
+        });
+    }
+
+    checkForAppUpdate();
+    bindSettingsControls();
+    applySettingsState();
+
+    settingsBtn?.addEventListener('click', () => {
+        setSettingsOpen(true);
     });
+
+    document.querySelector('.account-btn')?.addEventListener('click', () => {
+        setSettingsOpen(false);
+        setRoute('account');
+    });
+
+    languageBackBtn?.addEventListener('click', () => {
+        setRoute('editor');
+        setSettingsOpen(true);
+    });
+
+    accountBackBtn?.addEventListener('click', () => {
+        setRoute('editor');
+        setSettingsOpen(true);
+    });
+
+    licensesBackBtn?.addEventListener('click', () => {
+        setRoute('editor');
+        setSettingsOpen(true);
+    });
+
+    updatesBackBtn?.addEventListener('click', () => {
+        setRoute('editor');
+        setSettingsOpen(true);
+    });
+
+    settingsCloseBtn?.addEventListener('click', () => {
+        setSettingsOpen(false);
+    });
+
+    document.querySelectorAll('.language-option-btn').forEach((button) => {
+        button.addEventListener('click', () => {
+            const nextLanguage = button.dataset.language || 'fr';
+            const state = getSettings();
+            saveSettings({ language: nextLanguage });
+            applySettingsState();
+            setRoute('editor');
+            setSettingsOpen(true);
+            if (state.language !== nextLanguage) {
+                window.alert(nextLanguage === 'en' ? 'Language changed to English.' : 'Langue modifiée en français.');
+            }
+        });
+    });
+
+    const accountForm = document.getElementById('accountForm');
+    const accountLoginForm = document.getElementById('accountLoginForm');
+    const accountName = document.getElementById('accountName');
+    const accountEmail = document.getElementById('accountEmail');
+    const accountPassword = document.getElementById('accountPassword');
+    const accountConfirmPassword = document.getElementById('accountConfirmPassword');
+    const accountLoginEmail = document.getElementById('accountLoginEmail');
+    const accountLoginPassword = document.getElementById('accountLoginPassword');
+    const accountModeButtons = document.querySelectorAll('.account-mode-btn');
+    const accountSessionStatusField = document.getElementById('accountSessionStatusField');
+    const accountSessionStatus = document.getElementById('accountSessionStatus');
+    const accountDisplayNameField = document.getElementById('accountDisplayNameField');
+    const accountDisplayName = document.getElementById('accountDisplayName');
+    const accountAvatarField = document.getElementById('accountAvatarField');
+    const accountAvatarInput = document.getElementById('accountAvatarInput');
+    const accountAvatarPreview = document.getElementById('accountAvatarPreview');
+    const accountAvatarName = document.getElementById('accountAvatarName');
+    const accountAvatarCropBtn = document.getElementById('accountAvatarCropBtn');
+    const accountAvatarConfirmBtn = document.getElementById('accountAvatarConfirmBtn');
+    const accountAvatarDeleteBtn = document.getElementById('accountAvatarDeleteBtn');
+    const accountAvatarCropModal = document.getElementById('accountAvatarCropModal');
+    const accountAvatarCropImage = document.getElementById('accountAvatarCropImage');
+    const accountAvatarCropStage = document.getElementById('accountAvatarCropStage');
+    const accountAvatarZoom = document.getElementById('accountAvatarZoom');
+    const accountAvatarCropApplyBtn = document.getElementById('accountAvatarCropApplyBtn');
+    const accountAvatarCropCancelBtn = document.getElementById('accountAvatarCropCancelBtn');
+    const accountAvatarCropCloseBtn = document.getElementById('accountAvatarCropCloseBtn');
+    const accountSignOutBtn = document.getElementById('accountSignOutBtn');
+    const accountDeleteBtn = document.getElementById('accountDeleteBtn');
+    const accountGuestBtn = document.getElementById('accountGuestBtn');
+    const supabaseClient = window.noteSupabase;
+    const ACCOUNT_NICKNAME_STORAGE_KEY = 'note.account.displayName';
+    const ACCOUNT_AVATAR_STORAGE_KEY = 'note.account.avatar';
+    let currentAccountSession = null;
+    let currentAccountMode = 'signup';
+
+    function getStoredAccountNickname() {
+        try {
+            return localStorage.getItem(ACCOUNT_NICKNAME_STORAGE_KEY) || '';
+        } catch (error) {
+            return '';
+        }
+    }
+
+    function saveStoredAccountNickname(value) {
+        try {
+            if (value && value.trim()) {
+                localStorage.setItem(ACCOUNT_NICKNAME_STORAGE_KEY, value.trim());
+            } else {
+                localStorage.removeItem(ACCOUNT_NICKNAME_STORAGE_KEY);
+            }
+        } catch (error) {
+            console.warn('Impossible d’enregistrer le pseudo du compte', error);
+        }
+    }
+
+    function getStoredAccountAvatar() {
+        try {
+            return localStorage.getItem(ACCOUNT_AVATAR_STORAGE_KEY) || '';
+        } catch (error) {
+            return '';
+        }
+    }
+
+    async function syncStoredAccountAvatarToSupabase(dataUrl) {
+        if (!supabaseClient || !currentAccountSession) return;
+
+        try {
+            await supabaseClient.auth.updateUser({
+                data: {
+                    avatar: dataUrl || null
+                }
+            });
+        } catch (error) {
+            console.warn('Impossible de synchroniser la photo de profil sur le compte', error);
+        }
+    }
+
+    async function restoreStoredAccountAvatarFromSupabase(session) {
+        const sessionAvatar = session?.user?.user_metadata?.avatar || '';
+        if (!sessionAvatar) return;
+
+        saveStoredAccountAvatar(sessionAvatar);
+        pendingAvatarDataUrl = sessionAvatar;
+        applyStoredAccountAvatar();
+    }
+
+    function saveStoredAccountAvatar(dataUrl) {
+        try {
+            if (dataUrl) {
+                localStorage.setItem(ACCOUNT_AVATAR_STORAGE_KEY, dataUrl);
+            } else {
+                localStorage.removeItem(ACCOUNT_AVATAR_STORAGE_KEY);
+            }
+        } catch (error) {
+            console.warn('Impossible d’enregistrer la photo de profil', error);
+        }
+    }
+
+    function applyStoredAccountAvatar() {
+        const avatar = getStoredAccountAvatar();
+        const accountBtnImg = document.querySelector('.account-btn img');
+
+        if (accountBtnImg) {
+            accountBtnImg.src = avatar || 'assets/icons/profil.png';
+        }
+
+        if (accountAvatarPreview) {
+            accountAvatarPreview.src = avatar || 'assets/icons/profil.png';
+        }
+
+        if (accountAvatarName) {
+            accountAvatarName.textContent = avatar ? 'Image sélectionnée' : 'Aucune image sélectionnée';
+        }
+    }
+
+    function updateConnectedDisplayName(session) {
+        if (!accountDisplayNameField || !accountDisplayName) return;
+
+        const fallbackName = session?.user?.user_metadata?.nickname
+            || session?.user?.user_metadata?.full_name
+            || session?.user?.email?.split('@')[0]
+            || 'Utilisateur';
+
+        accountDisplayName.value = getStoredAccountNickname() || fallbackName;
+        accountDisplayNameField.classList.toggle('hidden', !session);
+    }
+
+    accountDisplayName?.addEventListener('input', async () => {
+        const value = (accountDisplayName.value || '').trim();
+        saveStoredAccountNickname(value);
+
+        if (!supabaseClient || !currentAccountSession) return;
+
+        try {
+            await supabaseClient.auth.updateUser({
+                data: {
+                    nickname: value || null
+                }
+            });
+        } catch (error) {
+            console.warn('Impossible de sauvegarder le pseudo dans le compte Supabase', error);
+        }
+    });
+
+    let pendingAvatarDataUrl = '';
+    let cropAvatarSource = '';
+    const cropAvatarState = {
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        dragging: false,
+        startX: 0,
+        startY: 0,
+        startPanX: 0,
+        startPanY: 0
+    };
+
+    function clamp(value, min, max) {
+        return Math.min(Math.max(value, min), max);
+    }
+
+    function applyCropAvatarTransform() {
+        if (!accountAvatarCropImage) return;
+        const nextScale = Number(cropAvatarState.zoom) || 1;
+        const nextX = clamp(Number(cropAvatarState.panX) || 0, -120, 120);
+        const nextY = clamp(Number(cropAvatarState.panY) || 0, -120, 120);
+        accountAvatarCropImage.style.transform = `translate(${nextX}px, ${nextY}px) scale(${nextScale})`;
+    }
+
+    function openAvatarCropModal(dataUrl) {
+        cropAvatarSource = dataUrl || '';
+        cropAvatarState.zoom = 1;
+        cropAvatarState.panX = 0;
+        cropAvatarState.panY = 0;
+        cropAvatarState.dragging = false;
+
+        if (accountAvatarCropImage) {
+            accountAvatarCropImage.src = cropAvatarSource;
+        }
+
+        if (accountAvatarZoom) {
+            accountAvatarZoom.value = String(cropAvatarState.zoom);
+        }
+
+        applyCropAvatarTransform();
+
+        if (accountAvatarCropModal) {
+            accountAvatarCropModal.classList.remove('hidden');
+        }
+    }
+
+    function closeAvatarCropModal() {
+        if (accountAvatarCropModal) {
+            accountAvatarCropModal.classList.add('hidden');
+        }
+        cropAvatarSource = '';
+    }
+
+    function openAvatarCropForSelectedImage() {
+        const source = pendingAvatarDataUrl || getStoredAccountAvatar();
+        if (!source) return;
+        openAvatarCropModal(source);
+    }
+
+    function buildCroppedAvatarDataUrl(dataUrl) {
+        return new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => {
+                try {
+                    const size = 512;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = size;
+                    canvas.height = size;
+                    const context = canvas.getContext('2d');
+
+                    if (!context) {
+                        resolve(dataUrl);
+                        return;
+                    }
+
+                    const stageSize = size;
+                    const naturalWidth = image.naturalWidth || size;
+                    const naturalHeight = image.naturalHeight || size;
+                    const zoom = Number(cropAvatarState.zoom) || 1;
+                    const panX = clamp(Number(cropAvatarState.panX) || 0, -120, 120);
+                    const panY = clamp(Number(cropAvatarState.panY) || 0, -120, 120);
+
+                    const baseScale = Math.min(stageSize / naturalWidth, stageSize / naturalHeight);
+                    const renderWidth = naturalWidth * baseScale * zoom;
+                    const renderHeight = naturalHeight * baseScale * zoom;
+                    const offsetX = (stageSize - renderWidth) / 2 + panX;
+                    const offsetY = (stageSize - renderHeight) / 2 + panY;
+
+                    const sourceX = clamp(((-offsetX) / Math.max(renderWidth, 1)) * naturalWidth, 0, naturalWidth);
+                    const sourceY = clamp(((-offsetY) / Math.max(renderHeight, 1)) * naturalHeight, 0, naturalHeight);
+                    const sourceWidth = clamp((stageSize / Math.max(renderWidth, 1)) * naturalWidth, 0, naturalWidth - sourceX);
+                    const sourceHeight = clamp((stageSize / Math.max(renderHeight, 1)) * naturalHeight, 0, naturalHeight - sourceY);
+
+                    context.fillStyle = '#000000';
+                    context.fillRect(0, 0, size, size);
+                    context.drawImage(
+                        image,
+                        sourceX,
+                        sourceY,
+                        sourceWidth,
+                        sourceHeight,
+                        0,
+                        0,
+                        size,
+                        size
+                    );
+
+                    resolve(canvas.toDataURL('image/jpeg', 0.92));
+                } catch (error) {
+                    reject(error);
+                }
+            };
+            image.onerror = () => reject(new Error('Impossible de traiter l’image.'));
+            image.src = dataUrl;
+        });
+    }
+
+    accountAvatarInput?.addEventListener('change', (event) => {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = () => {
+            const dataUrl = String(reader.result || '');
+            if (!dataUrl) return;
+            openAvatarCropModal(dataUrl);
+        };
+        reader.readAsDataURL(file);
+    });
+
+    accountAvatarZoom?.addEventListener('input', (event) => {
+        cropAvatarState.zoom = Number(event.target.value) || 1;
+        applyCropAvatarTransform();
+    });
+
+    accountAvatarCropStage?.addEventListener('pointerdown', (event) => {
+        cropAvatarState.dragging = true;
+        cropAvatarState.startX = event.clientX;
+        cropAvatarState.startY = event.clientY;
+        cropAvatarState.startPanX = cropAvatarState.panX;
+        cropAvatarState.startPanY = cropAvatarState.panY;
+        accountAvatarCropStage.setPointerCapture?.(event.pointerId);
+    });
+
+    accountAvatarCropStage?.addEventListener('pointermove', (event) => {
+        if (!cropAvatarState.dragging) return;
+        const deltaX = event.clientX - cropAvatarState.startX;
+        const deltaY = event.clientY - cropAvatarState.startY;
+        cropAvatarState.panX = clamp(cropAvatarState.startPanX + deltaX * 0.8, -120, 120);
+        cropAvatarState.panY = clamp(cropAvatarState.startPanY + deltaY * 0.8, -120, 120);
+        applyCropAvatarTransform();
+    });
+
+    accountAvatarCropStage?.addEventListener('pointerup', () => {
+        cropAvatarState.dragging = false;
+    });
+
+    accountAvatarCropStage?.addEventListener('pointerleave', () => {
+        cropAvatarState.dragging = false;
+    });
+
+    accountAvatarCropApplyBtn?.addEventListener('click', async () => {
+        if (!cropAvatarSource) return;
+
+        try {
+            const croppedDataUrl = await buildCroppedAvatarDataUrl(cropAvatarSource);
+            pendingAvatarDataUrl = croppedDataUrl;
+            if (accountAvatarPreview) {
+                accountAvatarPreview.src = pendingAvatarDataUrl;
+            }
+            if (accountAvatarName) {
+                accountAvatarName.textContent = 'Image sélectionnée';
+            }
+            closeAvatarCropModal();
+        } catch (error) {
+            console.warn('Impossible de recadrer l’image', error);
+        }
+    });
+
+    accountAvatarCropCancelBtn?.addEventListener('click', () => {
+        closeAvatarCropModal();
+    });
+
+    accountAvatarCropCloseBtn?.addEventListener('click', () => {
+        closeAvatarCropModal();
+    });
+
+    accountAvatarCropBtn?.addEventListener('click', () => {
+        openAvatarCropForSelectedImage();
+    });
+
+    accountAvatarConfirmBtn?.addEventListener('click', async () => {
+        if (!pendingAvatarDataUrl) {
+            return;
+        }
+
+        saveStoredAccountAvatar(pendingAvatarDataUrl);
+        await syncStoredAccountAvatarToSupabase(pendingAvatarDataUrl);
+        applyStoredAccountAvatar();
+    });
+
+    accountAvatarDeleteBtn?.addEventListener('click', async () => {
+        pendingAvatarDataUrl = '';
+        saveStoredAccountAvatar('');
+        await syncStoredAccountAvatarToSupabase('');
+        applyStoredAccountAvatar();
+        if (accountAvatarInput) {
+            accountAvatarInput.value = '';
+        }
+    });
+
+    function updateAccountSessionButtons(mode, isSignedIn) {
+        const showSessionButtons = isSignedIn && mode === 'signin';
+        accountSignOutBtn?.classList.toggle('hidden', !showSessionButtons);
+        accountDeleteBtn?.classList.toggle('hidden', !showSessionButtons);
+        accountGuestBtn?.classList.toggle('hidden', isSignedIn);
+    }
+
+    async function syncUserCardsToAccount({ silent = false } = {}) {
+        if (!supabaseClient) {
+            if (!silent) window.alert(t('supabaseNotReady', 'Supabase is not initialized.'));
+            return;
+        }
+
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session?.access_token) {
+            if (!silent) window.alert(t('accountSyncRequired', 'You must be connected to sync your cards.'));
+            return;
+        }
+
+        try {
+            const articles = await _dbGetAll();
+            const serializedCards = (articles || []).map((card, index) => ({
+                id: Number(card.id ?? index + 1),
+                subject: String(card.subject || t('untitled', 'Untitled')),
+                preview: String(card.preview || ''),
+                content: String(card.content || ''),
+                color: String(card.color || ''),
+                sortOrder: Number(card.sortOrder ?? index),
+                createdAt: String(card.createdAt || new Date().toISOString()),
+                updatedAt: String(card.updatedAt || new Date().toISOString()),
+                user_id: session.user.id
+            }));
+
+            const { error } = await supabaseClient
+                .from('user_cards')
+                .upsert(serializedCards, { onConflict: 'id' });
+
+            if (error) {
+                throw new Error(error.message || t('accountSyncError', 'Error while syncing cards.'));
+            }
+
+            if (!silent) window.alert(t('accountSyncSuccess', 'Your cards have been saved to your account.'));
+        } catch (error) {
+            if (silent) {
+                console.warn('Synchronisation automatique des cartes échouée', error);
+            } else {
+                window.alert(error.message || t('accountSyncError', 'Error while syncing cards.'));
+            }
+        }
+    }
+
+    async function syncUserCardsToAccountIfLoggedIn() {
+        if (!supabaseClient) return;
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session?.access_token) return;
+        await syncUserCardsToAccount({ silent: true });
+    }
+
+    async function restoreUserMediaFromAccount() {
+        if (!supabaseClient || typeof window.restoreUserTracksFromAccount !== 'function') return;
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session?.access_token) return;
+        await window.restoreUserTracksFromAccount();
+    }
+
+    async function restoreUserCardsFromAccount() {
+        if (!supabaseClient) return;
+
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        if (!session?.access_token) return;
+
+        try {
+            const { data, error } = await supabaseClient
+                .from('user_cards')
+                .select('*')
+                .eq('user_id', session.user.id)
+                .order('sortOrder', { ascending: false });
+
+            if (error) {
+                throw new Error(error.message || 'Impossible de restaurer les cartes.');
+            }
+
+            const cards = Array.isArray(data) ? data : [];
+            if (!cards.length) return;
+
+            const currentCards = await _dbGetAll();
+            const currentIds = new Set(currentCards.map(card => Number(card.id)));
+
+            for (const card of cards) {
+                if (currentIds.has(Number(card.id))) continue;
+                await _dbPut({
+                    ...card,
+                    id: Number(card.id),
+                    subject: String(card.subject || t('untitled', 'Untitled')),
+                    preview: String(card.preview || ''),
+                    content: String(card.content || ''),
+                    color: String(card.color || ''),
+                    sortOrder: Number(card.sortOrder || 0),
+                    createdAt: String(card.createdAt || new Date().toISOString()),
+                    updatedAt: String(card.updatedAt || new Date().toISOString())
+                });
+            }
+
+            renderCardsScreen?.();
+        } catch (error) {
+            console.warn('Impossible de restaurer les cartes depuis le compte', error);
+        }
+    }
+
+    setAccountMode('signup');
+
+    function setAccountMode(mode) {
+        const isSignedIn = Boolean(currentAccountSession);
+        const isSignup = mode === 'signup';
+        currentAccountMode = mode;
+
+        accountModeButtons.forEach((button) => {
+            const isSelected = button.dataset.accountMode === mode;
+            button.classList.toggle('is-active', isSelected);
+            button.setAttribute('aria-selected', String(isSelected));
+        });
+
+        if (isSignedIn) {
+            accountForm?.classList.add('hidden');
+            accountLoginForm?.classList.add('hidden');
+            accountForm?.setAttribute('aria-hidden', 'true');
+            accountLoginForm?.setAttribute('aria-hidden', 'true');
+            accountSignOutBtn?.classList.remove('hidden');
+            accountDeleteBtn?.classList.remove('hidden');
+            accountGuestBtn?.classList.add('hidden');
+            return;
+        }
+
+        accountForm?.classList.toggle('hidden', !isSignup);
+        accountLoginForm?.classList.toggle('hidden', isSignup);
+        accountForm?.setAttribute('aria-hidden', String(!isSignup));
+        accountLoginForm?.setAttribute('aria-hidden', String(isSignup));
+
+        updateAccountSessionButtons(mode, false);
+    }
+
+    async function syncAccountSessionState() {
+        if (!supabaseClient) return;
+
+        const { data } = await supabaseClient.auth.getSession();
+        const session = data?.session;
+        currentAccountSession = session || null;
+        const displayEmail = session?.user?.email || 'Utilisateur';
+
+        if (accountSessionStatus) {
+            accountSessionStatus.value = session ? displayEmail : '';
+        }
+
+        if (accountSessionStatusField) {
+            accountSessionStatusField.classList.toggle('hidden', !session);
+        }
+
+        if (accountDisplayNameField && accountDisplayName) {
+            updateConnectedDisplayName(session);
+        }
+
+        if (accountAvatarField) {
+            accountAvatarField.classList.toggle('hidden', !session);
+        }
+
+        if (session) {
+            const storedAvatar = getStoredAccountAvatar();
+            const accountAvatar = session?.user?.user_metadata?.avatar || '';
+            if (!storedAvatar && accountAvatar) {
+                saveStoredAccountAvatar(accountAvatar);
+            }
+            await restoreStoredAccountAvatarFromSupabase(session);
+        }
+
+        applyStoredAccountAvatar();
+
+        const isSignedIn = Boolean(session);
+
+        if (isSignedIn) {
+            currentAccountMode = 'signin';
+            accountForm?.classList.add('hidden');
+            accountLoginForm?.classList.add('hidden');
+            accountForm?.setAttribute('aria-hidden', 'true');
+            accountLoginForm?.setAttribute('aria-hidden', 'true');
+            accountModeButtons.forEach((button) => {
+                const isSelected = button.dataset.accountMode === 'signin';
+                button.classList.toggle('is-active', isSelected);
+                button.setAttribute('aria-selected', String(isSelected));
+            });
+            accountSignOutBtn?.classList.remove('hidden');
+            accountDeleteBtn?.classList.remove('hidden');
+            accountGuestBtn?.classList.add('hidden');
+            setAccountGateActive(false);
+            await restoreUserMediaFromAccount();
+            return;
+        }
+
+        const nextMode = currentAccountMode === 'signin' ? 'signin' : 'signup';
+        setAccountMode(nextMode);
+        updateAccountSessionButtons(nextMode, false);
+    }
+
+    function clearAccountBoundLocalContent() {
+        pendingAvatarDataUrl = '';
+        saveStoredAccountAvatar('');
+        applyStoredAccountAvatar();
+        window.clearLocalMediaCache?.();
+    }
+
+    async function deleteCurrentAccount() {
+        if (!supabaseClient) {
+            window.alert(t('supabaseNotReady', 'Supabase is not initialized.'));
+            return;
+        }
+
+        const confirmed = window.confirm(t('deleteAccountConfirm', 'Deleting your account is permanent. Do you really want to continue?'));
+        if (!confirmed) return;
+
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        const accessToken = session?.access_token;
+
+        if (!accessToken) {
+            window.alert(t('deleteAccountLoginRequired', 'You must be logged in to delete your account.'));
+            return;
+        }
+
+        try {
+            // La suppression d'un compte nécessite les droits admin Supabase (service role),
+            // donc elle doit passer par le backend, jamais par le client anon.
+            // L'instance gratuite Render peut mettre jusqu'à 50s à se réveiller après inactivité.
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 60000);
+
+            let response;
+            try {
+                response = await fetch(`${BACKEND_API_BASE_URL}/api/delete-account`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${accessToken}`
+                    },
+                    signal: controller.signal
+                });
+            } finally {
+                clearTimeout(timeoutId);
+            }
+
+            const result = await response.json().catch(() => ({}));
+
+            if (!response.ok) {
+                throw new Error(result.error || 'Erreur lors de la suppression du compte.');
+            }
+
+            await supabaseClient.auth.signOut();
+            await syncAccountSessionState();
+            clearAccountBoundLocalContent();
+            window.alert(t('deleteAccountSuccess', 'Your account has been deleted successfully.'));
+        } catch (error) {
+            const isTimeout = error.name === 'AbortError';
+            window.alert(isTimeout
+                ? t('deleteAccountTimeout', 'The account deletion server is not responding. Please try again in a few moments.')
+                : (error.message || t('deleteAccountError', 'Error while deleting the account.')));
+        }
+    }
+
+    accountModeButtons.forEach((button) => {
+        button.addEventListener('click', () => {
+            setAccountMode(button.dataset.accountMode || 'signup');
+        });
+    });
+
+    if (accountSignOutBtn && supabaseClient) {
+        accountSignOutBtn.addEventListener('click', async () => {
+            currentAccountMode = 'signin';
+            const { error } = await supabaseClient.auth.signOut();
+
+            if (error) {
+                window.alert(error.message || t('signOutError', 'Error while disconnecting.'));
+                return;
+            }
+
+            accountForm?.reset();
+            accountLoginForm?.reset();
+            await syncAccountSessionState();
+            clearAccountBoundLocalContent();
+            window.alert(t('signOutSuccess', 'Disconnection successful.'));
+        });
+    }
+
+    if (accountDeleteBtn) {
+        accountDeleteBtn.addEventListener('click', deleteCurrentAccount);
+    }
+
+    function continueAsGuest() {
+        try {
+            localStorage.setItem(GUEST_MODE_STORAGE_KEY, 'true');
+        } catch (error) {
+            console.warn('Impossible d’enregistrer le mode invité', error);
+        }
+        setAccountGateActive(false);
+        setRoute('editor');
+    }
+
+    accountGuestBtn?.addEventListener('click', continueAsGuest);
+
+    function setAccountGateActive(isActive) {
+        document.body.classList.toggle('account-gate-active', isActive);
+        accountBackBtn?.classList.toggle('hidden', isActive);
+    }
+
+    function clearStartupLock() {
+        document.body.classList.remove('startup-locked');
+    }
+
+    async function enforceAccountGateOnStartup() {
+        document.body.classList.add('startup-locked');
+
+        if (!supabaseClient) {
+            setAccountGateActive(false);
+            setRoute('editor');
+            clearStartupLock();
+            return;
+        }
+
+        let isGuest = false;
+        try {
+            isGuest = localStorage.getItem(GUEST_MODE_STORAGE_KEY) === 'true';
+        } catch (error) {
+            isGuest = false;
+        }
+
+        const { data: { session } } = await supabaseClient.auth.getSession();
+
+        if (!session && !isGuest) {
+            try {
+                localStorage.setItem(GUEST_MODE_STORAGE_KEY, 'true');
+            } catch (error) {
+                console.warn('Impossible d’initialiser le mode invité par défaut', error);
+            }
+        }
+
+        setAccountGateActive(false);
+        setRoute('editor');
+        clearStartupLock();
+    }
+
+    if (accountForm && supabaseClient) {
+        accountForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+
+            const name = (accountName?.value || '').trim();
+            const email = (accountEmail?.value || '').trim();
+            const password = accountPassword?.value || '';
+            const confirmPassword = accountConfirmPassword?.value || '';
+
+            if (!name || !email || !password || !confirmPassword) {
+                window.alert(t('allFieldsRequired', 'All fields are required.'));
+                return;
+            }
+
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                window.alert(t('invalidEmail', 'The email address is invalid.'));
+                return;
+            }
+
+            if (password.length < 8) {
+                window.alert(t('passwordMinLength', 'The password must contain at least 8 characters.'));
+                return;
+            }
+
+            if (password !== confirmPassword) {
+                window.alert(t('passwordMismatch', 'The passwords do not match.'));
+                return;
+            }
+
+            const { error } = await supabaseClient.auth.signUp({
+                email,
+                password,
+                options: {
+                    data: {
+                        full_name: name
+                    }
+                }
+            });
+
+            if (error) {
+                window.alert(error.message || t('signupError', 'Error while signing up.'));
+                return;
+            }
+
+            window.alert(t('signupSuccess', 'Account created successfully. Check your email to confirm the registration.'));
+            accountForm.reset();
+        });
+    }
+
+    if (accountLoginForm && supabaseClient) {
+        accountLoginForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+
+            const email = (accountLoginEmail?.value || '').trim();
+            const password = accountLoginPassword?.value || '';
+
+            if (!email || !password) {
+                window.alert(t('emailPasswordRequired', 'Email and password are required.'));
+                return;
+            }
+
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                window.alert(t('invalidEmail', 'The email address is invalid.'));
+                return;
+            }
+
+            const { error } = await supabaseClient.auth.signInWithPassword({
+                email,
+                password
+            });
+
+            if (error) {
+                window.alert(error.message || t('loginError', 'Error while signing in.'));
+                return;
+            }
+
+            accountLoginForm.reset();
+            await syncAccountSessionState();
+            await restoreUserCardsFromAccount();
+            await restoreUserMediaFromAccount();
+            window.alert(t('loginSuccess', 'Login successful.'));
+        });
+    }
+
+    if (supabaseClient) {
+        supabaseClient.auth.onAuthStateChange(async () => {
+            await syncAccountSessionState();
+            await restoreUserMediaFromAccount();
+        });
+        syncAccountSessionState();
+        enforceAccountGateOnStartup();
+    }
+
+    settingsOverlay?.addEventListener('click', (event) => {
+        if (event.target === settingsOverlay) {
+            setSettingsOpen(false);
+        }
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && settingsOverlay && !settingsOverlay.classList.contains('hidden')) {
+            setSettingsOpen(false);
+        }
+    });
+
+    function setRoute(route) {
+        if (!route || !appScreens || !appScreens[route]) {
+            return;
+        }
+
+        setSettingsOpen(false);
+
+        Object.entries(appScreens).forEach(([key, screen]) => {
+            if (!screen) return;
+            screen.classList.toggle('active', key === route);
+        });
+
+        bottomTabs.forEach((button) => {
+            if (!button.dataset || !button.dataset.route) return;
+            button.classList.toggle('active', button.dataset.route === route);
+        });
+
+        if (route === 'account' && supabaseClient) {
+            syncAccountSessionState();
+        }
+
+        if (route === 'editor') {
+            document.getElementById('editor')?.focus();
+        }
+
+        if (route === 'search') {
+            globalSearchInput?.focus();
+            renderSearchResults();
+        }
+
+        if (route === 'cards') {
+            renderCardsScreen();
+        }
+    }
+
+    function renderSearchResults() {
+        if (!searchResultsList) return;
+        const query = (globalSearchInput?.value || '').trim().toLowerCase();
+
+        _dbGetAll().then((articles) => {
+            const filtered = !query
+                ? articles
+                : articles.filter((article) => {
+                    const haystack = `${article.subject || ''} ${article.preview || ''} ${article.content || ''}`.toLowerCase();
+                    return haystack.includes(query);
+                });
+
+            if (!filtered.length) {
+                searchResultsList.innerHTML = `<div class="screen-empty">${t('noResults', 'No results')}</div>`;
+                return;
+            }
+
+            searchResultsList.innerHTML = filtered.map((article) => `
+                <button class="screen-item" type="button" data-article-id="${article.id}">
+                    <span class="screen-item-title">${escapeHtml(article.subject || t('untitled', 'Untitled'))}</span>
+                    <span class="screen-item-meta">${escapeHtml(article.date || '')}</span>
+                </button>
+            `).join('');
+
+            searchResultsList.querySelectorAll('.screen-item').forEach((button) => {
+                button.addEventListener('click', async () => {
+                    const articleId = Number(button.dataset.articleId);
+                    await loadArticleFromList(articleId);
+                    setRoute('editor');
+                });
+            });
+        });
+    }
+
+    function renderCardsScreen() {
+        if (!cardsScreenList) return;
+
+        _dbGetAll().then((articles) => {
+            if (!articles.length) {
+                cardsScreenList.innerHTML = `<div class="screen-empty">${t('noCards', 'No saved cards')}</div>`;
+                return;
+            }
+
+            cardsScreenList.innerHTML = articles.map((article) => {
+                const cardColor = article.color || '#2f8b8d';
+                const cardStyle = article.color
+                    ? `--card-color: ${cardColor}; background: linear-gradient(90deg, ${hexToRgba(cardColor, 0.22)} 0%, rgba(255,255,255,0.02) 38%, rgba(255,255,255,0.03) 100%); border-color: ${hexToRgba(cardColor, 0.55)};`
+                    : '--card-color: transparent; background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.06);';
+
+                return `
+                    <div class="screen-item card-item ${article.color ? 'has-color' : ''}" data-article-id="${article.id}" style="${cardStyle}">
+                        <button class="screen-item-main" type="button" data-article-id="${article.id}">
+                            <span class="screen-item-title">${escapeHtml(article.subject || t('untitled', 'Untitled'))}</span>
+                            <span class="screen-item-meta">${escapeHtml(article.preview || '')}</span>
+                        </button>
+                        <button class="card-open-btn" type="button" data-article-id="${article.id}" aria-label="${t('chooseColor', 'Choose color')}" title="${t('chooseColor', 'Choose color')}" style="${article.color ? `border-color: ${hexToRgba(cardColor, 0.7)}; background: ${hexToRgba(cardColor, 0.14)};` : ''}">▾</button>
+                        <button class="card-delete-btn" type="button" data-article-id="${article.id}" aria-label="${t('deleteCardConfirmation', 'Delete this card?')}" title="${t('deleteCardConfirmation', 'Delete this card?')}">×</button>
+                    </div>
+                `;
+            }).join('');
+
+            cardsScreenList.querySelectorAll('.screen-item').forEach((item) => {
+                const trigger = item.querySelector('.screen-item-main');
+                const openTrigger = item.querySelector('.card-open-btn');
+                const openCard = async () => {
+                    const articleId = Number(item.dataset.articleId || trigger?.dataset.articleId);
+                    if (!articleId) return;
+                    await loadArticleFromList(articleId);
+                    setRoute('editor');
+                };
+
+                item.addEventListener('click', async (event) => {
+                    if (event.target.closest('.card-delete-btn, .card-open-btn, .card-color-option')) return;
+                    if (event.target.closest('.card-color-menu')) return;
+                    await openCard();
+                });
+
+                if (trigger) {
+                    trigger.addEventListener('click', async (event) => {
+                        event.stopPropagation();
+                        await openCard();
+                    });
+                }
+
+                if (openTrigger) {
+                    openTrigger.addEventListener('click', async (event) => {
+                        event.stopPropagation();
+                        const articleId = Number(openTrigger.dataset.articleId);
+                        const menu = document.createElement('div');
+                        menu.className = 'card-color-menu';
+
+                        const colors = [
+                            '#ef4444', '#f59e0b', '#10b981', '#3b82f6',
+                            '#8b5cf6', '#ec4899', '#f97316', '#94a3b8'
+                        ];
+
+                        const currentArticle = (await _dbGetAll()).find((article) => article.id === articleId);
+                        colors.forEach((color) => {
+                            const option = document.createElement('button');
+                            option.type = 'button';
+                            option.className = 'card-color-option';
+                            option.title = `${t('chooseColor', 'Choose color')}`;
+                            option.dataset.color = color;
+                            option.style.background = color;
+                            option.setAttribute('aria-label', `${t('chooseColor', 'Choose color')} ${color}`);
+                            if (currentArticle?.color === color) {
+                                option.classList.add('selected');
+                            }
+                            option.addEventListener('click', async (colorEvent) => {
+                                colorEvent.stopPropagation();
+                                const articleList = await _dbGetAll();
+                                const articleToUpdate = articleList.find((entry) => entry.id === articleId);
+                                if (!articleToUpdate) return;
+                                articleToUpdate.color = color;
+                                await _dbPut(articleToUpdate);
+                                menu.remove();
+                                renderCardsScreen();
+                            });
+                            menu.appendChild(option);
+                        });
+
+                        const clearButton = document.createElement('button');
+                        clearButton.type = 'button';
+                        clearButton.className = 'card-color-option clear';
+                        clearButton.title = t('removeColor', 'Remove color');
+                        clearButton.setAttribute('aria-label', t('removeColor', 'Remove color'));
+                        clearButton.textContent = '×';
+                        if (!currentArticle?.color) {
+                            clearButton.classList.add('selected');
+                        }
+                        clearButton.addEventListener('click', async (colorEvent) => {
+                            colorEvent.stopPropagation();
+                            const articleList = await _dbGetAll();
+                            const articleToUpdate = articleList.find((entry) => entry.id === articleId);
+                            if (!articleToUpdate) return;
+                            articleToUpdate.color = '';
+                            await _dbPut(articleToUpdate);
+                            menu.remove();
+                            renderCardsScreen();
+                        });
+                        menu.appendChild(clearButton);
+
+                        document.querySelectorAll('.card-color-menu').forEach((existingMenu) => existingMenu.remove());
+                        item.appendChild(menu);
+
+                        const closeMenuOnOutsideClick = (event) => {
+                            if (!event.target.closest('.card-color-menu') && !event.target.closest('.card-open-btn')) {
+                                menu.remove();
+                                document.removeEventListener('click', closeMenuOnOutsideClick);
+                            }
+                        };
+                        document.addEventListener('click', closeMenuOnOutsideClick);
+                    });
+                }
+            });
+
+            cardsScreenList.querySelectorAll('.card-delete-btn').forEach((button) => {
+                button.addEventListener('click', async (event) => {
+                    event.stopPropagation();
+                    const articleId = Number(button.dataset.articleId);
+                    if (!confirm(t('deleteCardConfirmation', 'Delete this card?'))) return;
+                    await _dbDelete(articleId);
+                    if (currentArticleId === articleId) {
+                        currentArticleId = null;
+                        articleSubject.value = '';
+                        editor.innerHTML = '';
+                        hasUnsavedChanges = false;
+                        markAsSaved();
+                    }
+                    renderCardsScreen();
+                });
+            });
+        });
+    }
+
+    bottomTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+            const route = tab.dataset.route;
+            setRoute(route);
+        });
+    });
+
+    if (globalSearchInput) {
+        globalSearchInput.addEventListener('input', renderSearchResults);
+    }
+
+    document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
+        const nextTheme = document.body.classList.contains('dark-mode') ? 'light' : 'dark';
+        saveSettings({ theme: nextTheme });
+        applySettingsState();
+        setRoute('theme');
+    });
+
+    if (themeToggleBtn) {
+        themeToggleBtn.classList.toggle('is-dark', document.body.classList.contains('dark-mode'));
+    }
+
+    function applyDyslexiaMode() {
+        const enabled = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+        document.body.classList.toggle('dyslexia-mode', enabled);
+        syncDyslexiaControls();
+        applySettingsState();
+    }
+
+    function refreshUpdatesScreen() {
+        const statusValue = document.getElementById('updatesStatusValue');
+        const updatesStateText = document.getElementById('updatesStateText');
+        if (!statusValue || !updatesStateText) return;
+
+        const status = checkForAppUpdate();
+        const isAvailable = status === 'available';
+        statusValue.textContent = isAvailable ? t('available', 'Available') : t('upToDate', 'Up to date');
+        updatesStateText.textContent = isAvailable
+            ? t('updateAvailablePlayStore', 'An update is available in the Play Store.')
+            : t('appUpToDate', 'Your application is up to date.');
+    }
+
+    dyslexiaToggleBtn?.addEventListener('click', () => {
+        const enabled = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+        const nextState = !enabled;
+        localStorage.setItem('textplaystore_dyslexia_mode', String(nextState));
+        saveSettings({ dyslexia: nextState });
+        applyDyslexiaMode();
+    });
+
+    applyDyslexiaMode();
+    refreshUpdatesScreen();
+
+    function triggerToolbarSearch() {
+        const query = (toolbarSearchInput?.value || '').trim();
+        if (!query) {
+            editor.focus();
+            return;
+        }
+
+        const lowerQuery = query.toLowerCase();
+        const selection = window.getSelection();
+        let foundRange = null;
+
+        const walkTextNodes = (node) => {
+            if (node.nodeType !== Node.TEXT_NODE) return null;
+            const text = node.nodeValue || '';
+            const index = text.toLowerCase().indexOf(lowerQuery);
+            if (index >= 0) {
+                const range = document.createRange();
+                range.setStart(node, index);
+                range.setEnd(node, index + query.length);
+                return range;
+            }
+            return null;
+        };
+
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let currentNode;
+        while ((currentNode = walker.nextNode())) {
+            const range = walkTextNodes(currentNode);
+            if (range) {
+                foundRange = range;
+                break;
+            }
+        }
+
+        if (foundRange) {
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(foundRange);
+            foundRange.startContainer.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            editor.focus();
+            const statusMessage = document.getElementById('statusMessage');
+            if (statusMessage) {
+                statusMessage.textContent = `${t('searchResultsFor', 'Search:')} "${query}"`;
+                statusMessage.classList.remove('is-error');
+            }
+            return;
+        }
+
+        const fallbackFound = window.find(query, false, false, false, true, false, false);
+        if (fallbackFound) {
+            editor.focus();
+            const statusMessage = document.getElementById('statusMessage');
+            if (statusMessage) {
+                statusMessage.textContent = `${t('searchResultsFor', 'Search:')} "${query}"`;
+                statusMessage.classList.remove('is-error');
+            }
+            return;
+        }
+
+        const statusMessage = document.getElementById('statusMessage');
+        if (statusMessage) {
+            statusMessage.textContent = `${t('noSearchResultsFor', 'No results for:')} "${query}"`;
+            statusMessage.classList.add('is-error');
+        }
+        editor.focus();
+    }
+
+    if (toolbarSearchBtn) {
+        toolbarSearchBtn.addEventListener('click', triggerToolbarSearch);
+    }
+
+    if (toolbarSearchInput) {
+        toolbarSearchInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                triggerToolbarSearch();
+            }
+        });
+    }
+
+    if (toolbarToggleBtn && toolbar) {
+        toolbarToggleBtn.addEventListener('click', () => {
+            const isCollapsed = toolbar.classList.toggle('collapsed');
+            dockToolbarToBottomNav(isCollapsed);
+            toolbarToggleBtn.setAttribute('title', isCollapsed ? t('showToolbar', 'Show toolbar') : t('hideToolbar', 'Hide toolbar'));
+            toolbarToggleBtn.setAttribute('aria-label', isCollapsed ? t('showToolbar', 'Show toolbar') : t('hideToolbar', 'Hide toolbar'));
+        });
+    }
 
     // Sélecteur de format de paragraphe
     formatSelect.addEventListener('change', (e) => {
@@ -569,8 +2752,8 @@ async function initEditor() {
         linkBtn.addEventListener('click', (e) => {
             e.preventDefault();
             const selection = window.getSelection().toString();
-            const url = prompt('Entrez l\'URL du lien :', selection ? '' : 'https://');
-            const text = selection || prompt('Texte du lien :');
+            const url = prompt(t('enterLinkUrl', 'Enter the link URL:'), selection ? '' : 'https://');
+            const text = selection || prompt(t('linkText', 'Link text:'));
             
             if (url && text) {
                 if (selection) {
@@ -648,51 +2831,46 @@ async function initEditor() {
     editor.addEventListener('keyup', saveEditorSelection);
     editor.addEventListener('focus', saveEditorSelection);
 
-    // Bouton Enregistrer : enregistre dans la colonne "Mes articles" (mise à jour ou création)
-    saveBtn.addEventListener('click', async () => {
-        const subject = articleSubject.value.trim();
-        if (!subject) {
-            showStatus('\u26a0\ufe0f Veuillez saisir un objet pour l\'article', 'error');
-            return;
-        }
-        await saveArticleToList(subject, editor.innerHTML);
-        markAsSaved();
-        showStatus('\u2713 Article enregistr\u00e9 dans "Mes articles"', 'success');
-    });
-
     // Bouton Enregistrer sous : export .txt / .docx sur le PC
     if (saveAsBtn) {
-        saveAsBtn.addEventListener('click', () => {
+        saveAsBtn.addEventListener('click', (event) => {
+            event.preventDefault();
             publishArticle();
         });
     }
+    window.publishArticle = publishArticle;
 
-    // Bouton Ajouter (crée TOUJOURS une nouvelle carte dans la colonne "Mes articles")
-    addBtn.addEventListener('click', async () => {
-        const subject = articleSubject.value.trim();
-        if (!subject) {
-            alert('Veuillez saisir un objet avant d\'ajouter l\'article.');
-            return;
-        }
-        await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
-        markAsSaved();
-    });
+    // Bouton Ajouter : crée une nouvelle carte dans l’éditeur courant
+    if (addBtn) {
+        addBtn.addEventListener('click', async () => {
+            if (isAddButtonLocked) return;
+            isAddButtonLocked = true;
 
-    // Bouton Nouvel Article
-    newArticleBtn.addEventListener('click', async () => {
-        await createNewArticle();
-    });
+            try {
+                const subject = articleSubject.value.trim();
+                if (!subject) {
+                    window.alert(t('subjectRequired', 'Please enter a subject before adding the article.'));
+                    return;
+                }
+                await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
+                markAsSaved();
+            } finally {
+                setTimeout(() => { isAddButtonLocked = false; }, 250);
+            }
+        });
+    }
 
     // Bouton Importer
-    loadBtn.addEventListener('click', () => {
-        const input = document.createElement('input');
-        input.type = 'file';
-        // Formats proposés :
-        // - .docx (Word moderne) via mammoth.js
-        // - .odt  (OpenOffice/LibreOffice) via JSZip + parsing XML
-        // - .html / .htm (exports HTML)
-        // - .txt, .md (texte brut / Markdown)
-        input.accept = '.html,.htm,.txt,.md,.docx,.odt';
+    if (loadBtn) {
+        loadBtn.addEventListener('click', () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            // Formats proposés :
+            // - .docx (Word moderne) via mammoth.js
+            // - .odt  (OpenOffice/LibreOffice) via JSZip + parsing XML
+            // - .html / .htm (exports HTML)
+            // - .txt, .md (texte brut / Markdown)
+            input.accept = '.html,.htm,.txt,.md,.docx,.odt';
 
         input.onchange = (e) => {
             const file = e.target.files[0];
@@ -786,7 +2964,7 @@ async function initEditor() {
                     };
 
                     const finishWithError = () => {
-                        alert('Impossible de lire ce fichier Word (.docx).');
+                        alert(t('wordFileReadError', 'Unable to read this Word file (.docx).'));
                     };
 
                     if (typeof mammoth === 'undefined') {
@@ -820,7 +2998,7 @@ async function initEditor() {
             // Fichier OpenDocument .odt → JSZip + parsing du XML content.xml
             if (ext === 'odt') {
                 if (typeof JSZip === 'undefined') {
-                    alert('Import OpenOffice/LibreOffice (.odt) indisponible : la librairie JSZip n\'est pas chargée.\nVérifiez que vous êtes connecté à Internet.');
+                    alert(t('odtImportUnavailable', 'OpenOffice/LibreOffice (.odt) import unavailable: the JSZip library is not loaded.\nCheck that you are connected to the internet.'));
                     return;
                 }
                 const reader = new FileReader();
@@ -833,7 +3011,7 @@ async function initEditor() {
                         })
                         .catch((err) => {
                             console.error('Erreur import .odt', err);
-                            alert('Impossible de lire ce fichier .odt. Essayez de l\'enregistrer en .docx ou .txt.');
+                            alert(t('odtReadError', 'Unable to read this .odt file. Try saving it as .docx or .txt.'));
                         });
                 };
                 reader.readAsArrayBuffer(file);
@@ -881,8 +3059,9 @@ async function initEditor() {
             reader.readAsText(file);
         };
 
-        input.click();
-    });
+            input.click();
+        });
+    }
 
     // Raccourcis clavier
     editor.addEventListener('keydown', (e) => {
@@ -921,7 +3100,7 @@ async function initEditor() {
         
         if (hasUnsavedChanges) {
             e.preventDefault();
-            e.returnValue = 'Vous avez des modifications non enregistrées. Voulez-vous vraiment quitter ?';
+            e.returnValue = t('unsavedChangesLeave', 'You have unsaved changes. Do you really want to leave?');
             return e.returnValue;
         }
     });
@@ -933,6 +3112,19 @@ async function initEditor() {
             scPlayer.classList.toggle('minimized');
             youtubeToggle.textContent = scPlayer.classList.contains('minimized') ? '+' : '−';
         });
+    }
+
+    function updateWordCounter() {
+        const wordsEl = document.getElementById('statWords');
+        const charsEl = document.getElementById('statChars');
+        if (!wordsEl || !charsEl || !editor) return;
+
+        const text = (editor.innerText || editor.textContent || '').trim();
+        const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+        const chars = text.length;
+
+        wordsEl.textContent = `${words} ${words <= 1 ? t('wordsLabel', 'word') : t('wordsPluralLabel', 'words')}`;
+        charsEl.textContent = `${chars} ${chars <= 1 ? t('charsLabel', 'character') : t('charsPluralLabel', 'characters')}`;
     }
 
     /**
@@ -947,8 +3139,27 @@ async function initEditor() {
      */
     function markAsSaved() {
         hasUnsavedChanges = false;
-        saveBtn.textContent = 'Enregistrer';
-        saveBtn.title = 'Enregistrer l\'article';
+    }
+
+    /**
+     * Met à jour les visuels des boutons de thème et d'accessibilité
+     */
+    function updateDarkModeIcons() {
+        const isDarkMode = document.body.classList.contains('dark-mode');
+        const themeToggleBtn = document.getElementById('themeToggleBtn');
+        const dyslexiaToggleBtn = document.getElementById('dyslexiaToggleBtn');
+
+        if (themeToggleBtn) {
+            themeToggleBtn.classList.toggle('is-dark', isDarkMode);
+            themeToggleBtn.setAttribute('aria-pressed', String(isDarkMode));
+            themeToggleBtn.setAttribute('aria-label', isDarkMode ? t('toggleLightMode', 'Switch to light mode') : t('toggleDarkMode', 'Switch to dark mode'));
+        }
+
+        if (dyslexiaToggleBtn) {
+            const enabled = localStorage.getItem('textplaystore_dyslexia_mode') === 'true';
+            dyslexiaToggleBtn.setAttribute('aria-pressed', String(enabled));
+            dyslexiaToggleBtn.setAttribute('aria-label', enabled ? 'Désactiver le mode dyslexie' : 'Activer le mode dyslexie');
+        }
     }
 
     /**
@@ -957,18 +3168,8 @@ async function initEditor() {
     function toggleDarkMode() {
         const body = document.body;
         const isDarkMode = body.classList.toggle('dark-mode');
-        
-        const moonIcon = darkModeToggle.querySelector('.moon-icon');
-        const sunIcon = darkModeToggle.querySelector('.sun-icon');
-        
-        if (isDarkMode) {
-            moonIcon.style.display = 'none';
-            sunIcon.style.display = 'block';
-        } else {
-            moonIcon.style.display = 'block';
-            sunIcon.style.display = 'none';
-        }
-        
+        body.classList.toggle('light-mode', !isDarkMode);
+        updateDarkModeIcons();
         localStorage.setItem('scribouillart_dark_mode', isDarkMode ? 'true' : 'false');
     }
 
@@ -977,14 +3178,11 @@ async function initEditor() {
      */
     function loadDarkModePreference() {
         const isDarkMode = localStorage.getItem('scribouillart_dark_mode') === 'true';
-        
-        if (isDarkMode) {
-            document.body.classList.add('dark-mode');
-            const moonIcon = darkModeToggle.querySelector('.moon-icon');
-            const sunIcon = darkModeToggle.querySelector('.sun-icon');
-            moonIcon.style.display = 'none';
-            sunIcon.style.display = 'block';
-        }
+
+        document.body.classList.toggle('dark-mode', isDarkMode);
+        document.body.classList.toggle('light-mode', !isDarkMode);
+
+        updateDarkModeIcons();
     }
 
     /**
@@ -1046,49 +3244,71 @@ async function initEditor() {
             .join('\n');
     }
 
-    /**
-     * Affiche un dialogue de choix de format puis lance le téléchargement
-     */
     function publishArticle() {
         const subject = articleSubject.value.trim();
-        const htmlContent = editor.innerHTML;
+        const exportSubject = subject || t('untitledDocument', 'Document');
         const plainText = editor.innerText;
 
-        if (!subject) {
-            showStatus('\u26a0\ufe0f Veuillez saisir un objet pour l\'article', 'error');
-            return;
+        downloadTextFile(exportSubject, plainText);
+    }
+
+    async function saveExportToDevice(blob, filename, mimeType) {
+        const capacitor = window.Capacitor;
+        const isNativeMobile = !!(capacitor && capacitor.isNativePlatform && capacitor.isNativePlatform());
+
+        if (!isNativeMobile) {
+            try {
+                const objectUrl = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = objectUrl;
+                link.download = filename;
+                link.style.display = 'none';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+                showStatus(t('fileDownloadedToDownloads', 'File downloaded to Downloads'), 'success');
+                return true;
+            } catch (error) {
+                console.warn('Téléchargement du fichier impossible', error);
+                showStatus(t('fileDownloadError', 'Error: {message}').replace('{message}', error.message || ''), 'error');
+                return false;
+            }
         }
 
-        // Création du dialogue de choix
-        const overlay = document.createElement('div');
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center';
+        const filesystem = capacitor && (capacitor.Plugins?.Filesystem || capacitor.Filesystem);
+        if (!filesystem) {
+            showStatus('Le système de fichiers mobile n’est pas disponible.', 'error');
+            return false;
+        }
 
-        const modal = document.createElement('div');
-        modal.style.cssText = 'background:#1e1e1e;border:1px solid #444;border-radius:10px;padding:28px 32px;min-width:280px;text-align:center;color:#f1f1f1;font-family:inherit';
-        modal.innerHTML = `
-          <p style="margin:0 0 6px;font-size:13px;color:#aaa;">Choisir le format d'export</p>
-          <p style="margin:0 0 22px;font-size:16px;font-weight:600;">Enregistrer en :</p>
-          <div style="display:flex;gap:12px;justify-content:center;margin-bottom:16px">
-            <button id="_dlTxt" style="padding:10px 22px;border-radius:6px;border:1px solid #555;background:#2a2a2a;color:#f1f1f1;cursor:pointer;font-size:14px;">Texte brut (.txt)</button>
-            <button id="_dlDoc" style="padding:10px 22px;border-radius:6px;border:1px solid #555;background:#2a2a2a;color:#f1f1f1;cursor:pointer;font-size:14px;">Word (.docx)</button>
-          </div>
-          <button id="_dlCancel" style="background:none;border:none;color:#888;cursor:pointer;font-size:13px;">Annuler</button>`;
+        try {
+            const isTextMime = !mimeType || mimeType.startsWith('text/');
+            const data = isTextMime ? await blob.text() : await blobToBase64(blob);
 
-        overlay.appendChild(modal);
-        document.body.appendChild(overlay);
+            const result = await filesystem.writeFile({
+                path: filename,
+                data,
+                directory: 'DOCUMENTS',
+                ...(isTextMime ? { encoding: 'utf8' } : {})
+            });
 
-        const close = () => document.body.removeChild(overlay);
+            showStatus(`✓ Fichier enregistré : ${result?.uri || filename}`, 'success');
+            return true;
+        } catch (error) {
+            console.warn('Écriture native mobile impossible', error);
+            showStatus('Export mobile : l’écriture du fichier a échoué.', 'error');
+            return false;
+        }
+    }
 
-        modal.querySelector('#_dlTxt').addEventListener('click', async () => {
-            close();
-            await downloadTextFile(subject, plainText);
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(String(reader.result).split(',')[1] || '');
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
         });
-        modal.querySelector('#_dlDoc').addEventListener('click', async () => {
-            close();
-            await downloadWordFile(subject, htmlContent);
-        });
-        modal.querySelector('#_dlCancel').addEventListener('click', close);
-        overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
     }
 
     /**
@@ -1106,32 +3326,9 @@ async function initEditor() {
         const filename = `${cleanSubject}-${timestamp}.txt`;
         const blob = new Blob([plainText], { type: 'text/plain;charset=utf-8' });
 
-        if ('showSaveFilePicker' in window) {
-            try {
-                const handle = await window.showSaveFilePicker({
-                    suggestedName: filename,
-                    types: [{ description: 'Fichier texte', accept: { 'text/plain': ['.txt'] } }]
-                });
-                const writable = await handle.createWritable();
-                await writable.write(blob);
-                await writable.close();
-                showStatus(`\u2713 Fichier "${filename}" enregistr\u00e9 avec succ\u00e8s !`, 'success');
-            } catch (err) {
-                if (err.name === 'AbortError') {
-                    showStatus('Sauvegarde annul\u00e9e', 'error');
-                } else {
-                    showStatus(`\u274c Erreur : ${err.message}`, 'error');
-                }
-            }
-        } else {
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
-            link.download = filename;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(link.href);
-            showStatus(`\u2713 Fichier t\u00e9l\u00e9charg\u00e9 dans T\u00e9l\u00e9chargements`, 'success');
+        const saved = await saveExportToDevice(blob, filename, 'text/plain;charset=utf-8');
+        if (!saved) {
+            showStatus('L’export n’a pas pu être finalisé.', 'error');
         }
     }
 
@@ -1140,7 +3337,7 @@ async function initEditor() {
      */
     async function downloadWordFile(subject, htmlContent) {
         if (typeof htmlDocx === 'undefined') {
-            showStatus('❌ Export Word indisponible hors connexion.', 'error');
+            showStatus(t('exportWordUnavailable', 'Word export is unavailable offline.'), 'error');
             return;
         }
 
@@ -1165,36 +3362,9 @@ async function initEditor() {
 </style></head><body>${htmlContent}</body></html>`;
 
         const blob = htmlDocx.asBlob(fullHtml);
-
-        if ('showSaveFilePicker' in window) {
-            try {
-                const handle = await window.showSaveFilePicker({
-                    suggestedName: filename,
-                    types: [{
-                        description: 'Document Word',
-                        accept: { 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'] }
-                    }]
-                });
-                const writable = await handle.createWritable();
-                await writable.write(blob);
-                await writable.close();
-                showStatus(`✓ Fichier "${filename}" enregistré avec succès !`, 'success');
-            } catch (err) {
-                if (err.name === 'AbortError') {
-                    showStatus('Sauvegarde annulée', 'error');
-                } else {
-                    showStatus(`❌ Erreur : ${err.message}`, 'error');
-                }
-            }
-        } else {
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
-            link.download = filename;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(link.href);
-            showStatus(`✓ Fichier téléchargé dans Téléchargements`, 'success');
+        const saved = await saveExportToDevice(blob, filename, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        if (!saved) {
+            showStatus('L’export Word n’a pas pu être finalisé.', 'error');
         }
     }
 
@@ -1202,7 +3372,7 @@ async function initEditor() {
      * Crée un nouvel article vierge
      */
     async function createNewArticle() {
-        if (hasUnsavedChanges && !confirm('Voulez-vous créer un nouvel article ? Les modifications non enregistrées seront perdues.')) {
+        if (hasUnsavedChanges && !confirm(t('createNewArticlePrompt', 'Do you want to create a new article? Unsaved changes will be lost.'))) {
             return;
         }
         
@@ -1213,7 +3383,7 @@ async function initEditor() {
         hasUnsavedChanges = false;
         markAsSaved();
         await refreshArticlesList();
-        showStatus('✓ Nouvel article créé !', 'success');
+        showStatus(`✓ ${t('articleSavedStatus', 'New article created!')}`, 'success');
     }
 
     /**
@@ -1311,10 +3481,12 @@ async function initEditor() {
      * Rafraîchit l'affichage de la liste (IndexedDB)
      */
     async function refreshArticlesList() {
+        if (!articlesList) return;
+
         const articles = await _dbGetAll();
         
         if (articles.length === 0) {
-            articlesList.innerHTML = '<div class="no-articles">Aucun article sauvegardé</div>';
+            articlesList.innerHTML = `<div class="no-articles">${t('noSavedArticles', 'No saved articles')}</div>`;
             return;
         }
 
@@ -1324,23 +3496,26 @@ async function initEditor() {
                 ? `--card-color: ${cardColor}; background: linear-gradient(90deg, ${hexToRgba(cardColor, 0.22)} 0%, var(--editor-bg-tertiary) 38%);`
                 : `--card-color: transparent; background: var(--editor-bg-tertiary);`;
 
+            const subject = escapeHtml(article.subject || t('untitled', 'Untitled'));
+            const preview = escapeHtml(article.preview || 'Sans contenu');
+
             return `
                 <div class="article-card-item ${article.id === currentArticleId ? 'active' : ''} ${article.color ? 'has-color' : ''}" data-id="${article.id}" style="${cardStyle}">
-                    <div class="article-card-subject">${escapeHtml(article.subject)}</div>
-                    <div class="article-card-preview">${escapeHtml(article.preview)}</div>
+                    <div class="article-card-subject">${subject}</div>
+                    <div class="article-card-preview">${preview}</div>
                     <div class="article-card-footer">
                         <span class="article-card-date">${article.date}</span>
                         <div class="article-card-actions">
-                            <button class="article-card-color" data-id="${article.id}" onclick="event.stopPropagation()" title="Changer la couleur de la carte" aria-label="Changer la couleur de la carte">
+                            <button class="article-card-color" data-id="${article.id}" onclick="event.stopPropagation()" title="${t('chooseColor', 'Choose color')}" aria-label="${t('chooseColor', 'Choose color')}">
                                 <span class="article-card-color-dot" style="background:${cardColor};"></span>
                             </button>
-                            <button class="article-card-move-up" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Monter l'article" aria-label="Monter l'article" ${index === 0 ? 'disabled' : ''}>
+                            <button class="article-card-move-up" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="${t('moveUp', 'Move up')}" aria-label="${t('moveUp', 'Move up')}" ${index === 0 ? 'disabled' : ''}>
                                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
                             </button>
-                            <button class="article-card-move-down" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="Descendre l'article" aria-label="Descendre l'article" ${index === articles.length - 1 ? 'disabled' : ''}>
+                            <button class="article-card-move-down" data-id="${article.id}" data-index="${index}" onclick="event.stopPropagation()" title="${t('moveDown', 'Move down')}" aria-label="${t('moveDown', 'Move down')}" ${index === articles.length - 1 ? 'disabled' : ''}>
                                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
                             </button>
-                            <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="Supprimer l'article" aria-label="Supprimer l'article">
+                            <button class="article-card-delete" data-id="${article.id}" onclick="event.stopPropagation()" title="${t('deleteArticleConfirmation', 'Delete this article?')}" aria-label="${t('deleteArticleConfirmation', 'Delete this article?')}">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                             </button>
                         </div>
@@ -1352,7 +3527,12 @@ async function initEditor() {
         articlesList.querySelectorAll('.article-card-item').forEach(card => {
             card.addEventListener('click', async () => {
                 const id = parseInt(card.dataset.id);
+                document.querySelector('.sidebar')?.classList.remove('open');
                 await loadArticleFromList(id);
+                document.querySelector('[data-nav="home"]')?.classList.add('active');
+                document.querySelectorAll('.bottom-tab').forEach((btn) => {
+                    if (btn.dataset.nav !== 'home') btn.classList.remove('active');
+                });
             });
         });
 
@@ -1362,6 +3542,8 @@ async function initEditor() {
                 await deleteArticleFromList(id);
             });
         });
+
+        applyCardSearchFilter();
 
         articlesList.querySelectorAll('.article-card-color').forEach(btn => {
             btn.addEventListener('click', async (event) => {
@@ -1401,7 +3583,7 @@ async function initEditor() {
      * Charge un article depuis la liste (IndexedDB)
      */
     async function loadArticleFromList(id) {
-        if (hasUnsavedChanges && !confirm('Charger cet article ? Les modifications non enregistrées seront perdues.')) {
+        if (hasUnsavedChanges && !confirm(t('loadArticleConfirmation', 'Load this article? Unsaved changes will be lost.'))) {
             return;
         }
         
@@ -1425,7 +3607,7 @@ async function initEditor() {
      * Supprime un article de la liste (IndexedDB)
      */
     async function deleteArticleFromList(id) {
-        if (!confirm('Êtes-vous sûr de vouloir supprimer cet article ?')) {
+        if (!confirm(t('deleteArticleConfirmation', 'Are you sure you want to delete this article?'))) {
             return;
         }
         
@@ -1471,12 +3653,21 @@ async function initEditor() {
     function loadFromLocalStorage() {
         const savedContent = localStorage.getItem('scribouillart_editor_content');
         const savedSubject = localStorage.getItem('scribouillart_editor_subject');
-        
-        if (savedContent) {
+
+        // Nettoyage d'un ancien texte d'aide persistant qui ne doit plus jamais s'afficher.
+        const obsoletePlaceholders = [
+            'Commencez à écrire ou tapez / pour choisir un bloc',
+            'Start writing or type / to choose a block'
+        ];
+        const isObsoletePlaceholder = savedContent && obsoletePlaceholders.some((text) => savedContent.includes(text));
+
+        if (isObsoletePlaceholder) {
+            localStorage.removeItem('scribouillart_editor_content');
+        } else if (savedContent) {
             editor.innerHTML = savedContent;
             updateWordCounter();
         }
-        
+
         if (savedSubject) {
             articleSubject.value = savedSubject;
         }
@@ -1490,14 +3681,5 @@ async function initEditor() {
     }
 }
 
-// ─── Sidebar toggle (mobile) ────────────────────────────────────────────────
-(function () {
-    var sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
-    if (sidebarToggleBtn) {
-        sidebarToggleBtn.addEventListener('click', function () {
-            document.querySelector('.sidebar').classList.toggle('open');
-        });
-    }
-})();
 
 
