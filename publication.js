@@ -2115,16 +2115,42 @@ async function initEditor() {
                 result.status === 'rejected' || result.value === false
             );
 
-            const { error } = await supabaseClient.auth.signOut();
+            let error = null;
+            try {
+                const result = await supabaseClient.auth.signOut({ scope: 'local' });
+                error = result?.error || null;
+            } catch (signOutError) {
+                error = signOutError;
+            }
 
             if (error) {
-                window.alert(error.message || t('signOutError', 'Error while disconnecting.'));
-                return;
+                console.warn('Déconnexion locale Supabase signalée en erreur', error);
+                try {
+                    for (const key of Object.keys(localStorage)) {
+                        if (key.startsWith('sb-') && key.endsWith('-auth-token')) {
+                            localStorage.removeItem(key);
+                        }
+                    }
+                } catch (storageError) {
+                    console.warn('Impossible de nettoyer la session locale', storageError);
+                }
             }
 
             accountForm?.reset();
             accountLoginForm?.reset();
-            await syncAccountSessionState();
+            currentAccountSession = null;
+            setAccountGateActive(false);
+            setAccountMode('signin');
+            updateAccountSessionButtons('signin', false);
+            accountSessionStatusField?.classList.add('hidden');
+            accountDisplayNameField?.classList.add('hidden');
+            accountAvatarField?.classList.add('hidden');
+            if (accountSessionStatus) accountSessionStatus.value = '';
+            try {
+                await syncAccountSessionState();
+            } catch (stateError) {
+                console.warn('Actualisation de l’état après déconnexion impossible', stateError);
+            }
             if (hasSyncWarning) {
                 window.alert('Déconnexion réussie. Certaines données restent conservées sur cet appareil et seront resynchronisées à la prochaine connexion.');
             } else {
