@@ -8,10 +8,6 @@ let _db = null;
 // Backend sécurisé (service role) requis pour les opérations admin comme la suppression de compte.
 const BACKEND_API_BASE_URL = 'https://note-backend-ateu.onrender.com';
 
-// Permet d'utiliser l'application sans compte, une fois ce choix fait il n'est plus redemandé.
-const GUEST_MODE_STORAGE_KEY = 'textplaystore_guest_mode';
-
-
 function _openDB() {
     return new Promise((resolve, reject) => {
         if (_db) { resolve(_db); return; }
@@ -649,7 +645,6 @@ async function initEditor() {
             signUp: 'S\'inscrire',
             login: 'Se connecter',
             or: 'ou',
-            continueGuest: 'Continuer en invité',
             signOut: 'Se déconnecter',
             deleteAccount: 'Supprimer mon compte',
             licensesTitle: 'Licences',
@@ -824,7 +819,6 @@ async function initEditor() {
             signUp: 'Sign up',
             login: 'Log in',
             or: 'or',
-            continueGuest: 'Continue as guest',
             signOut: 'Sign out',
             deleteAccount: 'Delete my account',
             licensesTitle: 'Licenses',
@@ -1468,7 +1462,6 @@ async function initEditor() {
     const accountAvatarCropCloseBtn = document.getElementById('accountAvatarCropCloseBtn');
     const accountSignOutBtn = document.getElementById('accountSignOutBtn');
     const accountDeleteBtn = document.getElementById('accountDeleteBtn');
-    const accountGuestBtn = document.getElementById('accountGuestBtn');
     const supabaseClient = window.noteSupabase;
     const ACCOUNT_NICKNAME_STORAGE_KEY = 'note.account.displayName';
     const ACCOUNT_AVATAR_STORAGE_KEY = 'note.account.avatar';
@@ -1800,7 +1793,6 @@ async function initEditor() {
         const showSessionButtons = isSignedIn && mode === 'signin';
         accountSignOutBtn?.classList.toggle('hidden', !showSessionButtons);
         accountDeleteBtn?.classList.toggle('hidden', !showSessionButtons);
-        accountGuestBtn?.classList.toggle('hidden', isSignedIn);
     }
 
     async function syncUserCardsToAccount({ silent = false } = {}) {
@@ -1832,7 +1824,7 @@ async function initEditor() {
             if (serializedCards.length) {
                 const { error } = await supabaseClient
                     .from('user_cards')
-                    .upsert(serializedCards, { onConflict: 'id' });
+                    .upsert(serializedCards, { onConflict: 'user_id,id' });
 
                 if (error) {
                     throw new Error(error.message || t('accountSyncError', 'Error while syncing cards.'));
@@ -1915,6 +1907,10 @@ async function initEditor() {
                 throw new Error(error.message || 'Impossible de restaurer les cartes.');
             }
 
+            if (!Array.isArray(data)) {
+                throw new Error('Réponse invalide lors du chargement des cartes du compte.');
+            }
+
             const cards = Array.isArray(data) ? data : [];
             const restoredCards = cards.map(card => ({
                     ...card,
@@ -1933,8 +1929,11 @@ async function initEditor() {
             currentArticleId = null;
             renderCardsScreen?.();
             await refreshArticlesList();
+            return true;
         } catch (error) {
             console.warn('Impossible de restaurer les cartes depuis le compte', error);
+            showStatus(`Impossible de charger les cartes du compte : ${error.message || 'erreur réseau'}`, 'error');
+            return false;
         }
     }
 
@@ -1958,7 +1957,6 @@ async function initEditor() {
             accountLoginForm?.setAttribute('aria-hidden', 'true');
             accountSignOutBtn?.classList.remove('hidden');
             accountDeleteBtn?.classList.remove('hidden');
-            accountGuestBtn?.classList.add('hidden');
             return;
         }
 
@@ -2020,7 +2018,6 @@ async function initEditor() {
             });
             accountSignOutBtn?.classList.remove('hidden');
             accountDeleteBtn?.classList.remove('hidden');
-            accountGuestBtn?.classList.add('hidden');
             setAccountGateActive(false);
             await restoreUserCardsFromAccount();
             await restoreUserMediaFromAccount();
@@ -2032,11 +2029,32 @@ async function initEditor() {
         updateAccountSessionButtons(nextMode, false);
     }
 
-    function clearAccountBoundLocalContent() {
+    async function clearAccountBoundLocalContent() {
         pendingAvatarDataUrl = '';
         saveStoredAccountAvatar('');
         applyStoredAccountAvatar();
+        await _dbClear();
+        articlesList?.replaceChildren();
+        if (cardsScreenList) cardsScreenList.replaceChildren();
+        if (articleSubject) articleSubject.value = '';
+        if (editor) editor.innerHTML = '';
+        currentArticleId = null;
+        try {
+            localStorage.removeItem('scribouillart_editor_content');
+            localStorage.removeItem('scribouillart_editor_subject');
+            localStorage.removeItem('scribouillart_editor_timestamp');
+            for (const key of Object.keys(localStorage)) {
+                if (key.startsWith('note.sync.pending.cards.') ||
+                    key.startsWith('note.sync.pending.tracks.')) {
+                    localStorage.removeItem(key);
+                }
+            }
+        } catch (error) {
+            console.warn('Impossible de nettoyer le brouillon local', error);
+        }
         window.clearLocalMediaCache?.();
+        await refreshArticlesList();
+        renderCardsScreen?.();
     }
 
     async function deleteCurrentAccount() {
@@ -2138,7 +2156,9 @@ async function initEditor() {
             accountForm?.reset();
             accountLoginForm?.reset();
             currentAccountSession = null;
-            setAccountGateActive(false);
+            await clearAccountBoundLocalContent();
+            setAccountGateActive(true);
+            setRoute('account');
             setAccountMode('signin');
             updateAccountSessionButtons('signin', false);
             accountSessionStatusField?.classList.add('hidden');
@@ -2160,18 +2180,6 @@ async function initEditor() {
         accountDeleteBtn.addEventListener('click', deleteCurrentAccount);
     }
 
-    function continueAsGuest() {
-        try {
-            localStorage.setItem(GUEST_MODE_STORAGE_KEY, 'true');
-        } catch (error) {
-            console.warn('Impossible d’enregistrer le mode invité', error);
-        }
-        setAccountGateActive(false);
-        setRoute('editor');
-    }
-
-    accountGuestBtn?.addEventListener('click', continueAsGuest);
-
     function setAccountGateActive(isActive) {
         document.body.classList.toggle('account-gate-active', isActive);
         accountBackBtn?.classList.toggle('hidden', isActive);
@@ -2185,31 +2193,21 @@ async function initEditor() {
         document.body.classList.add('startup-locked');
 
         if (!supabaseClient) {
-            setAccountGateActive(false);
-            setRoute('editor');
+            setAccountGateActive(true);
+            setRoute('account');
             clearStartupLock();
             return;
         }
 
-        let isGuest = false;
-        try {
-            isGuest = localStorage.getItem(GUEST_MODE_STORAGE_KEY) === 'true';
-        } catch (error) {
-            isGuest = false;
-        }
-
         const { data: { session } } = await supabaseClient.auth.getSession();
-
-        if (!session && !isGuest) {
-            try {
-                localStorage.setItem(GUEST_MODE_STORAGE_KEY, 'true');
-            } catch (error) {
-                console.warn('Impossible d’initialiser le mode invité par défaut', error);
-            }
+        if (session) {
+            setAccountGateActive(false);
+            setRoute('editor');
+        } else {
+            await clearAccountBoundLocalContent();
+            setAccountGateActive(true);
+            setRoute('account');
         }
-
-        setAccountGateActive(false);
-        setRoute('editor');
         clearStartupLock();
     }
 
@@ -2291,8 +2289,8 @@ async function initEditor() {
 
             accountLoginForm.reset();
             await syncAccountSessionState();
-            await restoreUserCardsFromAccount();
-            await restoreUserMediaFromAccount();
+            setAccountGateActive(false);
+            setRoute('editor');
             window.alert(t('loginSuccess', 'Login successful.'));
         });
     }

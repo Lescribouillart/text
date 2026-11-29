@@ -1,12 +1,13 @@
-const CACHE_NAME = 'note-pwa-v17';
+const CACHE_NAME = 'note-pwa-v18';
 
 const APP_SHELL = [
   './',
   './index.html',
   './style.css',
   './style.css?v=13',
-  './publication.js?v=17',
-  './musique.js?v=17',
+  './style.css?v=18',
+  './publication.js?v=18',
+  './musique.js?v=18',
   './publication.js',
   './musique.js',
   './pwa.js',

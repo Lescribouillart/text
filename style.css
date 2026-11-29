@@ -2403,8 +2403,9 @@ body.startup-locked .main {
     cursor: pointer;
 }
 
-/* Tant que l'utilisateur n'a pas créé de compte ni choisi le mode invité, on masque la navigation. */
+/* Aucun contenu privé n'est accessible sans session connectée. */
 body.account-gate-active .bottom-nav,
+body.account-gate-active .account-btn,
 body.account-gate-active .settings-btn {
     display: none !important;
 }

@@ -112,7 +112,7 @@ async function syncUserTracksToAccount({ silent } = {}) {
         if (rows.length) {
             var { error } = await client
                 .from('user_media')
-                .upsert(rows, { onConflict: 'id' });
+                .upsert(rows, { onConflict: 'user_id,id' });
 
             if (error) {
                 throw new Error(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
