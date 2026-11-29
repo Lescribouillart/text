@@ -95,6 +95,14 @@ function _dbDelete(id) {
     }));
 }
 
+function _dbClear() {
+    return _openDB().then(db => new Promise((resolve, reject) => {
+        const req = db.transaction(_DB_STORE, 'readwrite').objectStore(_DB_STORE).clear();
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+    }));
+}
+
 async function _migrateFromLocalStorage() {
     try {
         const stored = localStorage.getItem('scribouillart_articles');
@@ -1821,21 +1829,54 @@ async function initEditor() {
                 user_id: session.user.id
             }));
 
-            const { error } = await supabaseClient
-                .from('user_cards')
-                .upsert(serializedCards, { onConflict: 'id' });
+            if (serializedCards.length) {
+                const { error } = await supabaseClient
+                    .from('user_cards')
+                    .upsert(serializedCards, { onConflict: 'id' });
 
-            if (error) {
-                throw new Error(error.message || t('accountSyncError', 'Error while syncing cards.'));
+                if (error) {
+                    throw new Error(error.message || t('accountSyncError', 'Error while syncing cards.'));
+                }
+            }
+
+            const { data: remoteCards, error: remoteCardsError } = await supabaseClient
+                .from('user_cards')
+                .select('id')
+                .eq('user_id', session.user.id);
+
+            if (remoteCardsError) {
+                throw new Error(remoteCardsError.message || t('accountSyncError', 'Error while syncing cards.'));
+            }
+
+            const localIds = new Set(serializedCards.map(card => card.id));
+            const deletedIds = (remoteCards || [])
+                .map(card => Number(card.id))
+                .filter(id => !localIds.has(id));
+
+            if (deletedIds.length) {
+                const { error: deleteError } = await supabaseClient
+                    .from('user_cards')
+                    .delete()
+                    .eq('user_id', session.user.id)
+                    .in('id', deletedIds);
+
+                if (deleteError) {
+                    throw new Error(deleteError.message || t('accountSyncError', 'Error while syncing cards.'));
+                }
             }
 
             if (!silent) window.alert(t('accountSyncSuccess', 'Your cards have been saved to your account.'));
+            localStorage.removeItem(`note.sync.pending.cards.${session.user.id}`);
+            return true;
         } catch (error) {
+            localStorage.setItem(`note.sync.pending.cards.${session.user.id}`, 'true');
             if (silent) {
                 console.warn('Synchronisation automatique des cartes échouée', error);
+                showStatus('Cartes conservées sur cet appareil, synchronisation différée.', 'error');
             } else {
                 window.alert(error.message || t('accountSyncError', 'Error while syncing cards.'));
             }
+            return false;
         }
     }
 
@@ -1843,7 +1884,7 @@ async function initEditor() {
         if (!supabaseClient) return;
         const { data: { session } } = await supabaseClient.auth.getSession();
         if (!session?.access_token) return;
-        await syncUserCardsToAccount({ silent: true });
+        return syncUserCardsToAccount({ silent: true });
     }
 
     async function restoreUserMediaFromAccount() {
@@ -1860,6 +1901,11 @@ async function initEditor() {
         if (!session?.access_token) return;
 
         try {
+            if (localStorage.getItem(`note.sync.pending.cards.${session.user.id}`) === 'true') {
+                await syncUserCardsToAccount({ silent: true });
+                return;
+            }
+
             const { data, error } = await supabaseClient
                 .from('user_cards')
                 .select('*')
@@ -1871,14 +1917,7 @@ async function initEditor() {
             }
 
             const cards = Array.isArray(data) ? data : [];
-            if (!cards.length) return;
-
-            const currentCards = await _dbGetAll();
-            const currentIds = new Set(currentCards.map(card => Number(card.id)));
-
-            for (const card of cards) {
-                if (currentIds.has(Number(card.id))) continue;
-                await _dbPut({
+            const restoredCards = cards.map(card => ({
                     ...card,
                     id: Number(card.id),
                     subject: String(card.subject || t('untitled', 'Untitled')),
@@ -1888,10 +1927,13 @@ async function initEditor() {
                     sortOrder: Number(card.sortOrder || 0),
                     createdAt: String(card.createdAt || new Date().toISOString()),
                     updatedAt: String(card.updatedAt || new Date().toISOString())
-                });
-            }
+                }));
 
+            await _dbClear();
+            await Promise.all(restoredCards.map(card => _dbPut(card)));
+            currentArticleId = null;
             renderCardsScreen?.();
+            await refreshArticlesList();
         } catch (error) {
             console.warn('Impossible de restaurer les cartes depuis le compte', error);
         }
@@ -1981,6 +2023,7 @@ async function initEditor() {
             accountDeleteBtn?.classList.remove('hidden');
             accountGuestBtn?.classList.add('hidden');
             setAccountGateActive(false);
+            await restoreUserCardsFromAccount();
             await restoreUserMediaFromAccount();
             return;
         }
@@ -2062,6 +2105,14 @@ async function initEditor() {
     if (accountSignOutBtn && supabaseClient) {
         accountSignOutBtn.addEventListener('click', async () => {
             currentAccountMode = 'signin';
+            const cardsSaved = await syncUserCardsToAccount({ silent: true });
+            const tracksSaved = await window.syncUserTracksToAccount?.({ silent: true });
+
+            if (cardsSaved === false || tracksSaved === false) {
+                window.alert(t('accountSyncError', 'Error while syncing cards.'));
+                return;
+            }
+
             const { error } = await supabaseClient.auth.signOut();
 
             if (error) {
@@ -2072,7 +2123,6 @@ async function initEditor() {
             accountForm?.reset();
             accountLoginForm?.reset();
             await syncAccountSessionState();
-            clearAccountBoundLocalContent();
             window.alert(t('signOutSuccess', 'Disconnection successful.'));
         });
     }
@@ -2221,7 +2271,6 @@ async function initEditor() {
     if (supabaseClient) {
         supabaseClient.auth.onAuthStateChange(async () => {
             await syncAccountSessionState();
-            await restoreUserMediaFromAccount();
         });
         syncAccountSessionState();
         enforceAccountGateOnStartup();
@@ -2389,6 +2438,7 @@ async function initEditor() {
                                 if (!articleToUpdate) return;
                                 articleToUpdate.color = color;
                                 await _dbPut(articleToUpdate);
+                                await syncUserCardsToAccountIfLoggedIn();
                                 menu.remove();
                                 renderCardsScreen();
                             });
@@ -2411,6 +2461,7 @@ async function initEditor() {
                             if (!articleToUpdate) return;
                             articleToUpdate.color = '';
                             await _dbPut(articleToUpdate);
+                            await syncUserCardsToAccountIfLoggedIn();
                             menu.remove();
                             renderCardsScreen();
                         });
@@ -2436,6 +2487,7 @@ async function initEditor() {
                     const articleId = Number(button.dataset.articleId);
                     if (!confirm(t('deleteCardConfirmation', 'Delete this card?'))) return;
                     await _dbDelete(articleId);
+                    await syncUserCardsToAccountIfLoggedIn();
                     if (currentArticleId === articleId) {
                         currentArticleId = null;
                         articleSubject.value = '';
@@ -2854,6 +2906,7 @@ async function initEditor() {
                 }
                 await saveArticleToList(subject, editor.innerHTML, { forceNew: true });
                 markAsSaved();
+                await syncUserCardsToAccountIfLoggedIn();
             } finally {
                 setTimeout(() => { isAddButtonLocked = false; }, 250);
             }
@@ -3447,6 +3500,7 @@ async function initEditor() {
 
         await Promise.all(persistedArticles.map(article => _dbPut(article)));
         await refreshArticlesList();
+        await syncUserCardsToAccountIfLoggedIn();
     }
 
     function setupArticleMoveButtons() {
@@ -3570,6 +3624,7 @@ async function initEditor() {
                     currentArticle.color = picker.value;
                     await _dbPut(currentArticle);
                     await refreshArticlesList();
+                    await syncUserCardsToAccountIfLoggedIn();
                 };
 
                 picker.onblur = () => picker.remove();
@@ -3612,6 +3667,7 @@ async function initEditor() {
         }
         
         await _dbDelete(id);
+        await syncUserCardsToAccountIfLoggedIn();
         
         if (currentArticleId === id) {
             currentArticleId = null;

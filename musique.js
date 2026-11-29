@@ -63,7 +63,7 @@ function _normalizeTrackForAccount(track, index) {
         title: String(safeTrack.title || 'Untitled track'),
         type: safeTrack.type === 'local' ? 'local' : 'youtube',
         source: safeTrack.type === 'local' ? 'local' : 'youtube',
-        url: safeTrack.url || null,
+        url: safeTrack.type === 'local' ? null : (safeTrack.url || null),
         thumb: safeTrack.thumb || null,
         sortOrder: Number(index),
         createdAt: safeTrack.createdAt || new Date().toISOString(),
@@ -97,7 +97,7 @@ async function syncUserTracksToAccount({ silent } = {}) {
     try {
         var rows = (Array.isArray(tracks) ? tracks : []).map(function(track, index) {
             return {
-                id: String(track && track.id ? track.id : 'track-' + (index + 1)),
+                id: session.user.id + ':' + String(track && track.id ? track.id : 'track-' + (index + 1)),
                 user_id: session.user.id,
                 type: track && track.type === 'local' ? 'local' : 'youtube',
                 title: String((track && track.title) || 'Untitled track'),
@@ -109,19 +109,52 @@ async function syncUserTracksToAccount({ silent } = {}) {
             };
         });
 
-        var { error } = await client
-            .from('user_media')
-            .upsert(rows, { onConflict: 'id' });
+        if (rows.length) {
+            var { error } = await client
+                .from('user_media')
+                .upsert(rows, { onConflict: 'id' });
 
-        if (error) {
-            throw new Error(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
+            if (error) {
+                throw new Error(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
+            }
         }
+
+        var remoteResponse = await client
+            .from('user_media')
+            .select('id')
+            .eq('user_id', session.user.id);
+
+        if (remoteResponse.error) {
+            throw new Error(remoteResponse.error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
+        }
+
+        var localIds = new Set(rows.map(function(row) { return String(row.id); }));
+        var deletedIds = (remoteResponse.data || [])
+            .map(function(row) { return String(row.id); })
+            .filter(function(id) { return !localIds.has(id); });
+
+        if (deletedIds.length) {
+            var deleteResponse = await client
+                .from('user_media')
+                .delete()
+                .eq('user_id', session.user.id)
+                .in('id', deletedIds);
+
+            if (deleteResponse.error) {
+                throw new Error(deleteResponse.error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
+            }
+        }
+
+        localStorage.removeItem('note.sync.pending.tracks.' + session.user.id);
+        return true;
     } catch (error) {
+        localStorage.setItem('note.sync.pending.tracks.' + session.user.id, 'true');
         if (silent) {
             console.warn(isEnglishUi() ? 'Automatic track sync failed' : 'Synchronisation automatique des pistes échouée', error);
         } else {
             window.alert(error.message || (isEnglishUi() ? 'Error while syncing tracks.' : 'Erreur lors de la synchronisation des pistes.'));
         }
+        return false;
     }
 }
 
@@ -130,7 +163,7 @@ async function syncUserTracksToAccountIfLoggedIn() {
     var sessionResponse = await window.noteSupabase.auth.getSession();
     var session = sessionResponse && sessionResponse.data ? sessionResponse.data.session : null;
     if (!session || !session.access_token) return;
-    await syncUserTracksToAccount({ silent: true });
+    return syncUserTracksToAccount({ silent: true });
 }
 
 async function restoreUserTracksFromAccount() {
@@ -142,6 +175,11 @@ async function restoreUserTracksFromAccount() {
     if (!session || !session.access_token) return;
 
     try {
+        if (localStorage.getItem('note.sync.pending.tracks.' + session.user.id) === 'true') {
+            await syncUserTracksToAccount({ silent: true });
+            return;
+        }
+
         var { data, error } = await client
             .from('user_media')
             .select('*')
@@ -176,6 +214,7 @@ async function restoreUserTracksFromAccount() {
         tracks = restored;
         currentTrackIndex = 0;
         _saveTracks();
+        await _hydrateLocalTracksFromIndexedDB();
         updateTrackTitle();
     } catch (error) {
         console.warn('Restauration des pistes du compte échouée', error);
@@ -211,6 +250,7 @@ function clearLocalMediaCache() {
 }
 
 window.syncUserTracksToAccountIfLoggedIn = syncUserTracksToAccountIfLoggedIn;
+window.syncUserTracksToAccount = syncUserTracksToAccount;
 window.restoreUserTracksFromAccount = restoreUserTracksFromAccount;
 window.clearLocalMediaCache = clearLocalMediaCache;
 
