@@ -2105,13 +2105,15 @@ async function initEditor() {
     if (accountSignOutBtn && supabaseClient) {
         accountSignOutBtn.addEventListener('click', async () => {
             currentAccountMode = 'signin';
-            const cardsSaved = await syncUserCardsToAccount({ silent: true });
-            const tracksSaved = await window.syncUserTracksToAccount?.({ silent: true });
-
-            if (cardsSaved === false || tracksSaved === false) {
-                window.alert(t('accountSyncError', 'Error while syncing cards.'));
-                return;
-            }
+            const syncResults = await Promise.allSettled([
+                syncUserCardsToAccount({ silent: true }),
+                window.syncUserTracksToAccount
+                    ? window.syncUserTracksToAccount({ silent: true })
+                    : Promise.resolve(true)
+            ]);
+            const hasSyncWarning = syncResults.some(result =>
+                result.status === 'rejected' || result.value === false
+            );
 
             const { error } = await supabaseClient.auth.signOut();
 
@@ -2123,7 +2125,11 @@ async function initEditor() {
             accountForm?.reset();
             accountLoginForm?.reset();
             await syncAccountSessionState();
-            window.alert(t('signOutSuccess', 'Disconnection successful.'));
+            if (hasSyncWarning) {
+                window.alert('Déconnexion réussie. Certaines données restent conservées sur cet appareil et seront resynchronisées à la prochaine connexion.');
+            } else {
+                window.alert(t('signOutSuccess', 'Disconnection successful.'));
+            }
         });
     }
 
