@@ -1,37 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Logo Note app icon">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Logo Note app icon">
   <defs>
-    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1">
-      <stop offset="0%" stop-color="#68A9D4"/>
-      <stop offset="100%" stop-color="#2E6F9C"/>
-    </linearGradient>
     <linearGradient id="paper" x1="0" x2="1">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#EDF5FB"/>
+      <stop offset="100%" stop-color="#EEF5FD"/>
     </linearGradient>
     <linearGradient id="noteAccent" x1="0" x2="1">
-      <stop offset="0%" stop-color="#FF7A68"/>
-      <stop offset="100%" stop-color="#E24A3C"/>
+      <stop offset="0%" stop-color="#FF8A66"/>
+      <stop offset="100%" stop-color="#E24F3F"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0%" stop-color="#7DB8E4"/>
+      <stop offset="100%" stop-color="#2E6F9C"/>
     </linearGradient>
   </defs>
 
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
-  <circle cx="512" cy="512" r="380" fill="#FFFFFF" opacity="0.08"/>
+  <g transform="translate(28 20)">
+    <circle cx="228" cy="228" r="204" fill="url(#blue)" opacity="0.95"/>
+    <circle cx="228" cy="228" r="178" fill="#FFFFFF" opacity="0.08"/>
 
-  <g transform="translate(0 8)">
-    <g transform="translate(260 235)">
-      <rect x="0" y="0" width="500" height="560" rx="70" fill="url(#paper)" stroke="#163A53" stroke-width="18"/>
-      <path d="M352 0 L500 0 L500 148 C500 184 472 212 436 212 L352 212 Z" fill="url(#noteAccent)"/>
-      <path d="M352 0 L500 0 L500 148 C500 184 472 212 436 212 L352 212 Z" fill="none" stroke="#163A53" stroke-width="16"/>
+    <g transform="translate(66 42)">
+      <rect x="0" y="0" width="324" height="370" rx="46" fill="url(#paper)" stroke="#183D59" stroke-width="10"/>
+      <path d="M226 0 L324 0 L324 92 C324 118 302 138 276 138 L226 138 Z" fill="url(#noteAccent)"/>
+      <path d="M226 0 L324 0 L324 92 C324 118 302 138 276 138 L226 138 Z" fill="none" stroke="#183D59" stroke-width="8"/>
 
-      <rect x="88" y="128" width="196" height="28" rx="14" fill="#4A7DA6" opacity="0.9"/>
-      <rect x="88" y="190" width="252" height="28" rx="14" fill="#8AB2D1" opacity="0.9"/>
-      <rect x="88" y="252" width="230" height="28" rx="14" fill="#8AB2D1" opacity="0.9"/>
-      <rect x="88" y="332" width="160" height="160" rx="28" fill="#F9D59A" stroke="#163A53" stroke-width="14"/>
-      <circle cx="168" cy="412" r="42" fill="#FFFFFF"/>
-      <path d="M138 410 C150 370, 188 366, 206 410" fill="none" stroke="#163A53" stroke-width="14" stroke-linecap="round"/>
-      <path d="M120 488 C158 462, 200 462, 238 488" fill="none" stroke="#163A53" stroke-width="14" stroke-linecap="round"/>
-      <path d="M280 442 L410 442" stroke="#163A53" stroke-width="16" stroke-linecap="round"/>
-      <path d="M280 500 L435 500" stroke="#163A53" stroke-width="16" stroke-linecap="round"/>
+      <rect x="58" y="84" width="128" height="18" rx="9" fill="#4B82B2" opacity="0.92"/>
+      <rect x="58" y="122" width="164" height="18" rx="9" fill="#8BB4D5" opacity="0.92"/>
+      <rect x="58" y="160" width="150" height="18" rx="9" fill="#8BB4D5" opacity="0.92"/>
+
+      <rect x="58" y="210" width="104" height="104" rx="18" fill="#F6D69C" stroke="#183D59" stroke-width="8"/>
+      <circle cx="110" cy="262" r="28" fill="#FFFFFF"/>
+      <path d="M89 260 C98 234, 124 232, 136 260" fill="none" stroke="#183D59" stroke-width="8" stroke-linecap="round"/>
+      <path d="M78 306 C101 290, 135 290, 162 306" fill="none" stroke="#183D59" stroke-width="8" stroke-linecap="round"/>
+      <path d="M182 276 L268 276" stroke="#183D59" stroke-width="10" stroke-linecap="round"/>
+      <path d="M182 312 L282 312" stroke="#183D59" stroke-width="10" stroke-linecap="round"/>
     </g>
   </g>
 </svg>
