@@ -1,4 +1,4 @@
-const CACHE_NAME = 'note-pwa-v22';
+const CACHE_NAME = 'note-pwa-v23';
 
 const APP_SHELL = [
   './',
