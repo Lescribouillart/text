@@ -1,4 +1,4 @@
-const CACHE_NAME = 'note-pwa-v25';
+﻿const CACHE_NAME = 'note-pwa-v26';
 
 const APP_SHELL = [
   './',
@@ -11,7 +11,7 @@ const APP_SHELL = [
   './musique.js',
   './pwa.js',
   './service-worker.js',
-  './manifest.webmanifest',
+  './manifest.webmanifest?v=3',
   './assets/icons/note-taskbar-192.png',
   './assets/icons/note-taskbar-512.png',
   './assets/icons/logonote.png',
