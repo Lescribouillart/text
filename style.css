@@ -1914,12 +1914,13 @@ body.startup-locked .main {
     background: rgba(255,255,255,0.03);
     border: 1px solid rgba(255,255,255,0.06);
     border-radius: 14px;
-    padding: 0.9rem 5.8rem 0.9rem 1rem;
+    padding: 0.9rem 8.2rem 0.9rem 1rem;
     color: var(--editor-text-primary);
     cursor: pointer;
     display: flex;
     align-items: center;
     position: relative;
+    -webkit-touch-callout: none;
 }
 
 .screen-item.card-item.has-color {
@@ -1940,6 +1941,7 @@ body.startup-locked .main {
 }
 
 .card-open-btn,
+.card-drag-btn,
 .card-delete-btn {
     position: absolute;
     top: 50%;
@@ -1960,6 +1962,71 @@ body.startup-locked .main {
 
 .card-open-btn {
     right: 3.1rem;
+}
+
+.card-drag-btn {
+    right: 5.4rem;
+    touch-action: none;
+    cursor: grab;
+    -webkit-user-drag: none;
+}
+
+.card-drag-btn:active {
+    cursor: grabbing;
+}
+
+.card-drag-btn img {
+    width: 18px;
+    height: 18px;
+    display: block;
+    object-fit: contain;
+    pointer-events: none;
+}
+
+.screen-item.card-item.is-card-dragging {
+    opacity: 0.82;
+    z-index: 4;
+    border-style: dashed;
+    outline: 2px solid rgba(91, 157, 217, 0.72);
+    outline-offset: 2px;
+    transform: scale(1.012);
+    box-shadow:
+        0 14px 34px rgba(0, 0, 0, 0.48),
+        0 0 0 1px rgba(91, 157, 217, 0.18);
+    transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+}
+
+.screen-item.card-item:not(.is-card-dragging) {
+    cursor: grab;
+    transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+}
+
+.screen-item.card-item.is-long-press-ready {
+    animation: card-long-press-ready 260ms ease-out;
+}
+
+@keyframes card-long-press-ready {
+    0% {
+        transform: scale(1);
+    }
+    55% {
+        transform: scale(1.018);
+    }
+    100% {
+        transform: scale(1.012);
+    }
+}
+
+.cards-list.is-reordering-cards {
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    cursor: grabbing;
+}
+
+.cards-list.is-reordering-cards *,
+.cards-list.is-reordering-cards .card-drag-btn {
+    cursor: grabbing !important;
 }
 
 .card-delete-btn {

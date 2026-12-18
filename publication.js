@@ -909,6 +909,7 @@ async function initEditor() {
             createNewCard: 'Créer une nouvelle carte ? Les modifications non enregistrées seront perdues.',
             cardSaved: 'Carte enregistrée',
             newCardReady: 'Nouvelle carte prête',
+            moveCard: 'Glisser pour déplacer la carte',
             chooseColor: 'Choisir la couleur',
             removeColor: 'Retirer la couleur',
             deleteCardConfirmation: 'Supprimer cette carte ?',
@@ -1083,6 +1084,7 @@ async function initEditor() {
             createNewCard: 'Create a new card? Unsaved changes will be lost.',
             cardSaved: 'Card saved',
             newCardReady: 'New card ready',
+            moveCard: 'Drag to move card',
             chooseColor: 'Choose color',
             removeColor: 'Remove color',
             deleteCardConfirmation: 'Delete this card?',
@@ -2572,11 +2574,16 @@ async function initEditor() {
                             <span class="screen-item-title">${escapeHtml(article.subject || t('untitled', 'Untitled'))}</span>
                             <span class="screen-item-meta">${escapeHtml(article.preview || '')}</span>
                         </button>
+                        <button class="card-drag-btn" type="button" data-article-id="${article.id}" aria-label="${t('moveCard', 'Drag to move card')}" aria-grabbed="false" title="${t('moveCard', 'Drag to move card')}">
+                            <img src="assets/glisser.png" alt="" width="18" height="18">
+                        </button>
                         <button class="card-open-btn" type="button" data-article-id="${article.id}" aria-label="${t('chooseColor', 'Choose color')}" title="${t('chooseColor', 'Choose color')}" style="${article.color ? `border-color: ${hexToRgba(cardColor, 0.7)}; background: ${hexToRgba(cardColor, 0.14)};` : ''}">▾</button>
                         <button class="card-delete-btn" type="button" data-article-id="${article.id}" aria-label="${t('deleteCardConfirmation', 'Delete this card?')}" title="${t('deleteCardConfirmation', 'Delete this card?')}">×</button>
                     </div>
                 `;
             }).join('');
+
+            let suppressCardOpen = false;
 
             cardsScreenList.querySelectorAll('.screen-item').forEach((item) => {
                 const trigger = item.querySelector('.screen-item-main');
@@ -2589,7 +2596,8 @@ async function initEditor() {
                 };
 
                 item.addEventListener('click', async (event) => {
-                    if (event.target.closest('.card-delete-btn, .card-open-btn, .card-color-option')) return;
+                    if (suppressCardOpen) return;
+                    if (event.target.closest('.card-drag-btn, .card-delete-btn, .card-open-btn, .card-color-option')) return;
                     if (event.target.closest('.card-color-menu')) return;
                     await openCard();
                 });
@@ -2597,6 +2605,7 @@ async function initEditor() {
                 if (trigger) {
                     trigger.addEventListener('click', async (event) => {
                         event.stopPropagation();
+                        if (suppressCardOpen) return;
                         await openCard();
                     });
                 }
@@ -2680,6 +2689,144 @@ async function initEditor() {
                     });
                 }
             });
+
+            const persistCardOrder = async () => {
+                const orderedIds = Array.from(cardsScreenList.querySelectorAll('.card-item'))
+                    .map((item) => Number(item.dataset.articleId));
+                const articlesById = new Map((await _dbGetAll()).map((article) => [article.id, article]));
+                const reorderedArticles = orderedIds
+                    .map((articleId, index) => {
+                        const article = articlesById.get(articleId);
+                        return article ? { ...article, sortOrder: orderedIds.length - index } : null;
+                    })
+                    .filter(Boolean);
+
+                try {
+                    await _dbPutMany(reorderedArticles);
+                    await refreshArticlesList();
+                } catch (error) {
+                    _reportCloudError('Le nouvel ordre des cartes n’a pas pu être enregistré sur votre compte.', error);
+                    renderCardsScreen();
+                }
+            };
+
+            let activeCardDrag = null;
+
+            cardsScreenList.onpointerdown = (event) => {
+                const handle = event.target.closest('.card-drag-btn');
+                const item = event.target.closest('.card-item');
+                const actionButton = event.target.closest('.card-open-btn, .card-delete-btn, .card-color-menu');
+                if (!item || actionButton || event.button !== 0 || activeCardDrag) return;
+
+                const startDrag = () => {
+                    if (!activeCardDrag || activeCardDrag.pointerId !== event.pointerId) return;
+
+                    activeCardDrag.started = true;
+                    activeCardDrag.longPressTimer = null;
+                    activeCardDrag.item.classList.add('is-card-dragging', 'is-long-press-ready');
+                    cardsScreenList.setPointerCapture?.(event.pointerId);
+                    activeCardDrag.handle.setAttribute('aria-grabbed', 'true');
+                    cardsScreenList.classList.add('is-reordering-cards');
+                };
+
+                activeCardDrag = {
+                    handle: handle || item.querySelector('.card-drag-btn'),
+                    item,
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    scrollContainer: cardsScreenList.closest('.screen-content'),
+                    moved: false,
+                    started: Boolean(handle),
+                    longPressTimer: null
+                };
+
+                if (handle) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    startDrag();
+                } else {
+                    activeCardDrag.longPressTimer = window.setTimeout(startDrag, 450);
+                }
+            };
+
+            cardsScreenList.onpointermove = (event) => {
+                if (!activeCardDrag || event.pointerId !== activeCardDrag.pointerId) return;
+
+                if (!activeCardDrag.started) {
+                    const distance = Math.hypot(
+                        event.clientX - activeCardDrag.startX,
+                        event.clientY - activeCardDrag.startY
+                    );
+                    if (distance > 8) {
+                        clearTimeout(activeCardDrag.longPressTimer);
+                        activeCardDrag = null;
+                    }
+                    return;
+                }
+
+                event.preventDefault();
+                if (!activeCardDrag.moved && Math.abs(event.clientY - activeCardDrag.startY) < 3) {
+                    return;
+                }
+
+                activeCardDrag.moved = true;
+                activeCardDrag.item.classList.remove('is-long-press-ready');
+
+                const scrollContainer = activeCardDrag.scrollContainer;
+                if (scrollContainer) {
+                    const scrollRect = scrollContainer.getBoundingClientRect();
+                    const edgeSize = 64;
+                    if (event.clientY < scrollRect.top + edgeSize) {
+                        scrollContainer.scrollTop -= 16;
+                    } else if (event.clientY > scrollRect.bottom - edgeSize) {
+                        scrollContainer.scrollTop += 16;
+                    }
+                }
+
+                const otherCards = Array.from(cardsScreenList.querySelectorAll('.card-item'))
+                    .filter((card) => card !== activeCardDrag.item);
+                const target = otherCards.find((card) => {
+                    const rect = card.getBoundingClientRect();
+                    return event.clientY < rect.top + rect.height / 2;
+                });
+
+                if (target) {
+                    target.before(activeCardDrag.item);
+                } else if (otherCards.length) {
+                    otherCards[otherCards.length - 1].after(activeCardDrag.item);
+                }
+            };
+
+            const finishCardDrag = async (event) => {
+                if (!activeCardDrag || event.pointerId !== activeCardDrag.pointerId) return;
+
+                if (activeCardDrag.longPressTimer) {
+                    clearTimeout(activeCardDrag.longPressTimer);
+                    activeCardDrag = null;
+                    return;
+                }
+
+                const { handle, item, moved, started } = activeCardDrag;
+                item.classList.remove('is-card-dragging', 'is-long-press-ready');
+                handle.setAttribute('aria-grabbed', 'false');
+                cardsScreenList.classList.remove('is-reordering-cards');
+                cardsScreenList.releasePointerCapture?.(event.pointerId);
+                activeCardDrag = null;
+
+                if (started) {
+                    suppressCardOpen = true;
+                    if (moved) {
+                        await persistCardOrder();
+                    }
+                    window.setTimeout(() => {
+                        suppressCardOpen = false;
+                    }, 0);
+                }
+            };
+
+            cardsScreenList.onpointerup = finishCardDrag;
+            cardsScreenList.onpointercancel = finishCardDrag;
 
             cardsScreenList.querySelectorAll('.card-delete-btn').forEach((button) => {
                 button.addEventListener('click', async (event) => {

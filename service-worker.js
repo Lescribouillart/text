@@ -1,11 +1,11 @@
-﻿const CACHE_NAME = 'note-pwa-v26';
+﻿const CACHE_NAME = 'note-pwa-v33';
 
 const APP_SHELL = [
   './',
   './index.html',
   './style.css',
-  './style.css?v=18',
-  './publication.js?v=22',
+  './style.css?v=25',
+  './publication.js?v=28',
   './musique.js?v=22',
   './publication.js',
   './musique.js',
@@ -22,7 +22,8 @@ const APP_SHELL = [
   './assets/icons/disquevinyle.png',
   './assets/icons/dyslexie.png',
   './assets/icons/dyslexiebis.png',
-  './assets/icons/recadre.png'
+  './assets/icons/recadre.png',
+  './assets/glisser.png'
 ];
 
 self.addEventListener('install', (event) => {
