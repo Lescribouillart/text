@@ -2415,7 +2415,8 @@ async function initEditor() {
                 options: {
                     data: {
                         full_name: name
-                    }
+                    },
+                    emailRedirectTo: new URL(window.location.pathname, window.location.origin).href
                 }
             });
 
